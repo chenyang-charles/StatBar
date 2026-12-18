@@ -2,9 +2,9 @@
 
 For maintainer work on `chenyang-charles/StatBar`, sync each completed change set to GitHub and publish a new GitHub Release, including for documentation-only changes. Group related edits from one request into one release. Follow any explicit instructions for a different scope or version.
 
-## Background PowerShell only
+## Command line first
 
-Run GitHub operations from noninteractive PowerShell with Git and GitHub CLI (`gh`). Keep the desktop untouched. Never open GitHub Desktop, launch a browser, automate a GUI, use the clipboard or simulate keyboard and mouse input for this work. If a command fails, diagnose it from the terminal. Ask the maintainer to complete any required sign-in or approval themselves.
+Try the command line first for every task. On Windows, prefer background PowerShell. Use Git and GitHub CLI (`gh`) to sync changes, publish releases and check results. If a command fails, diagnose the problem in the terminal. Use the graphical interface only for steps that cannot be completed from the command line. Keep any desktop interaction brief and return to PowerShell for the remaining work.
 
 Set these variables in the current PowerShell process before using Git or GitHub CLI. If a session predates installation, add the per-user CLI directory to that session's PATH.
 
