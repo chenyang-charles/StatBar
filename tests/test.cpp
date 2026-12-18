@@ -1,0 +1,135 @@
+#include "../src/config.h"
+#include "../src/metrics.h"
+#include "../src/placement.h"
+#include "../src/visibility.h"
+#include <objbase.h>
+#include <wtsapi32.h>
+#include <cassert>
+#include <cstdio>
+#include <chrono>
+#include <cmath>
+
+using namespace statbar;
+namespace {
+void sessionTransitions() {
+    Visibility state;
+    assert(!state.desktopOff());
+    // Exercise the state machine without actually locking or powering off the PC.
+    struct DisplayEvent {
+        GUID setting;
+        DWORD length;
+        DWORD value;
+    } notice{GUID_SESSION_DISPLAY_STATUS,sizeof(DWORD),0};
+    static_assert(offsetof(DisplayEvent,value)==offsetof(POWERBROADCAST_SETTING,Data));
+    auto changeDisplay=[&](DWORD value) {
+        notice.value=value;
+        assert(state.power(PBT_POWERSETTINGCHANGE,reinterpret_cast<LPARAM>(&notice)));
+    };
+    changeDisplay(0);
+    assert(state.desktopOff());
+    state.session(WTS_SESSION_LOCK);
+    changeDisplay(1);
+    assert(state.desktopOff());
+    state.session(WTS_SESSION_UNLOCK);
+    assert(!state.desktopOff());
+    changeDisplay(2); // Dimmed but still visible.
+    assert(!state.desktopOff());
+    state.session(WTS_REMOTE_DISCONNECT);
+    assert(state.desktopOff());
+    assert(state.power(PBT_APMSUSPEND,0));
+    state.session(WTS_CONSOLE_CONNECT);
+    assert(state.desktopOff());
+    assert(state.power(PBT_APMRESUMEAUTOMATIC,0));
+    assert(!state.desktopOff());
+    puts("Display, session and suspend transitions passed.");
+}
+void settings() {
+    wchar_t folder[MAX_PATH]{}, path[MAX_PATH]{};
+    assert(GetTempPathW(MAX_PATH,folder));
+    assert(GetTempFileNameW(folder,L"stb",0,path));
+    auto cfg = Config::load(path);
+    assert(cfg.position==Position::Weather && cfg.seconds==2 && cfg.mask==All);
+    cfg.mask = Cpu|Disk;
+    cfg.seconds = 5;
+    cfg.adapter = L"{00112233-4455-6677-8899-AABBCCDDEEFF}";
+    cfg.x=330; cfg.y=220;
+    cfg.position = Position::Weather;
+    cfg.passThrough = cfg.bits = true;
+    cfg.hideFullscreen = false;
+    cfg.english = true;
+    cfg.theme = Theme::Dark;
+    cfg.scale = 120;
+    assert(cfg.save(path));
+    auto copy = Config::load(path);
+    assert(copy.mask==cfg.mask && copy.seconds==5 && copy.position==Position::Weather);
+    assert(copy.x==330 && copy.y==220 && copy.adapter==cfg.adapter);
+    assert(copy.passThrough && copy.bits && !copy.hideFullscreen && copy.english);
+    assert(copy.theme==Theme::Dark && copy.scale==120);
+    assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=0\0Interval=0\0Scale=0\0",path));
+    copy = Config::load(path);
+    assert(copy.mask==All && copy.scale==100 && copy.seconds==2);
+    assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=7\0Interval=2\0",path));
+    assert(!Config::load(path).english);
+    DeleteFileW(path);
+}
+void formatting() {
+    assert(formatRate(NAN,false).number==L"—");
+    assert(formatRate(0,false).number==L"0");
+    assert(formatRate(999.9,false).unit==L"KB/s");
+    assert(formatRate(125000,true).unit==L"Mb/s");
+    assert(formatRate(125000,true).number==L"1.0");
+    assert(formatRate(45300000,false).number==L"45.3");
+    assert(percent(99.7)==L"100%" && percent(0)==L"0%" && percent(NAN)==L"—");
+}
+void hardware() {
+    using namespace std::chrono;
+    Metrics metrics;
+    auto first = metrics.read({},All);
+    assert(std::isnan(first.cpu) && std::isnan(first.gpu) && std::isnan(first.diskRead)
+           && std::isnan(first.download));
+    for (int i=0;i<3;++i) {
+        Sleep(600);
+        auto t=steady_clock::now();
+        auto s=metrics.read({},All);
+        auto us=duration_cast<microseconds>(steady_clock::now()-t).count();
+        printf("CPU %.1f%% GPU %.1f%% down/up %.0f/%.0f B/s read/write %.0f/%.0f B/s (%lld us)\n",
+               s.cpu,s.gpu,s.download,s.upload,s.diskRead,s.diskWrite,us);
+        assert(s.cpu>=0 && s.cpu<=100);
+        assert(std::isnan(s.gpu) || (s.gpu>=0 && s.gpu<=100));
+        for (auto rate:{s.download,s.upload,s.diskRead,s.diskWrite})
+            assert(std::isnan(rate) || (std::isfinite(rate) && rate>=0));
+    }
+    auto cpuOnly = metrics.read({},Cpu);
+    assert(std::isnan(cpuOnly.gpu) && std::isnan(cpuOnly.download) && std::isnan(cpuOnly.diskWrite));
+    auto none = metrics.read(L"missing-adapter",Net);
+    assert(std::isnan(none.download) && std::isnan(none.cpu));
+    printf("%zu selectable adapters\n",Metrics::adapters().size());
+}
+void layout() {
+    int scale = GetDpiForSystem();
+    for (int position=0;position<3;++position) {
+        auto p = findPlacement(MulDiv(238,scale,96),MulDiv(42,scale,96),position!=0,position==2);
+        printf("position %d: (%d,%d) docked=%d room=%dx%d weather=%d hide=%d\n",
+               position,p.x,p.y,p.inTaskbar,p.availableWidth,p.availableHeight,p.weatherSide,p.hide);
+        if (p.inTaskbar) assert(position && p.availableWidth>0 && p.availableHeight>0);
+    }
+    HWND app = FindWindowW(L"StatBar.Monitor.1",nullptr);
+    RECT r{};
+    if (app && GetWindowRect(app,&r)) {
+        printf("Live bar: (%ld,%ld) %ldx%ld visible=%d\n",r.left,r.top,r.right-r.left,r.bottom-r.top,IsWindowVisible(app));
+        printf("Paused: %d, samples received: %zu\n",GetPropW(app,L"StatBar.Paused")!=nullptr,
+               reinterpret_cast<size_t>(GetPropW(app,L"StatBar.Samples")));
+    }
+}
+}
+int main() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    sessionTransitions();
+    formatting();
+    settings();
+    layout();
+    hardware();
+    CoUninitialize();
+    puts("Checks passed.");
+}

@@ -1,0 +1,95 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="76" alt="">
+</p>
+<h1 align="center">StatBar</h1>
+<p align="center">
+  Network speed, CPU, GPU and disk I/O on your Windows 11 taskbar.
+</p>
+<p align="center">
+  <a href="https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe"><strong>Download StatBar.exe</strong></a> ·
+  <a href="https://github.com/chenyang-charles/StatBar/releases/latest">Releases & checksums</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-dark.png">
+    <img src="docs/images/bar-light.png" width="476" alt="Download and upload speeds, CPU and GPU pies, and disk read and write rates">
+  </picture>
+</p>
+<p align="center"><sub>Windows 11 x64 · Portable · No admin rights required · MIT</sub></p>
+
+## Is the download still moving?
+
+A game update can stop downloading while it unpacks files. Watch **↓** and **W** together to see whether the network has gone quiet while the disk is still writing. Click the strip for the last 60 samples. Go full screen and StatBar pauses automatically.
+
+<p align="center">
+  <img src="docs/images/overview-en.png" width="43%" alt="Light theme with four charts and the current readings">
+  &nbsp;&nbsp;
+  <img src="docs/images/settings-en.png" width="43%" alt="Dark settings panel with adapter, interval and placement controls">
+</p>
+<p align="center"><sub>Light overview and dark settings. The app renders these screenshots with sample data.</sub></p>
+
+## Get started
+
+1. Download [StatBar.exe](https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe) or the [portable ZIP](https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar-win-x64.zip). The ZIP includes the executable, both guides and the license. Extract it first.
+2. Run **StatBar.exe**. The first reading takes about a second. Look between Widgets and Start on the primary display, then near the system tray. If neither gap fits, the strip floats above the bottom-right corner.
+3. Click the strip for exact values and charts. Right-click it or the pulse icon in the tray for **Settings**. Click **中文** or **English** at the top of Settings to switch languages.
+
+The release is unsigned. Compare the output of `Get-FileHash .\StatBar.exe -Algorithm SHA256` with [SHA256SUMS.txt](https://github.com/chenyang-charles/StatBar/releases/latest/download/SHA256SUMS.txt) for the same release. You can also build from source below.
+
+## Read the strip
+
+| Indicator | What it measures |
+| --- | --- |
+| ↓ / ↑ | Download and upload rates. Automatic mode prefers active physical adapters to avoid counting VPN traffic twice. Pick an adapter for a specific interface. |
+| CPU · blue | Busy time across logical processors during the sample interval. This can differ from frequency-adjusted Task Manager readings. |
+| GPU · teal | Utilization of the busiest GPU engine, summed across processes using that engine. Requires Windows GPU Engine counters. |
+| R / W | Combined read and write rates of accessible physical drives. |
+
+The pies fill clockwise from the top. A dash means the counter is warming up or unavailable. Speeds use decimal prefixes. **B/s** means bytes per second and **b/s** means bits per second. Disk rates always use bytes. Hover over a condensed strip for full units. In very tight spaces the pies stack, and purple and orange dots show disk activity.
+
+## Make it yours
+
+- **Pick the metrics.** Turn off any group to stop collecting it. Choose a 1, 2, 5 or 10 second interval. At the default interval you get roughly two minutes of history.
+- **Choose a position.** Weather and Tray use free space on the primary bottom taskbar. Drag the strip to float it elsewhere on that display. Right-click and select **Move to bottom right** to bring it back.
+- **Match your desktop.** Select System, Light or Dark and one of three sizes. Available taskbar space can limit the final size.
+- **Keep the mouse free.** Enable click-through to interact with the window underneath. Open the tray menu or run StatBar again to reach Settings. Start with Windows is opt-in.
+
+StatBar paints a transparent window over a free taskbar area. It does not modify Explorer or reserve space. Taskbar changes can take a few seconds to settle. Use **Float** if your shell layout or Windows build does not expose a usable gap.
+
+## What runs in the background?
+
+StatBar is a native C++17 application using Win32 and GDI+. It reads system counters locally, keeps at most 60 samples in RAM and draws charts only while the overview is open. There is no account, telemetry or background service.
+
+By default a full-screen game, browser or video on the primary display hides the bar and stops sampling. A maximized window with the taskbar still visible keeps the readings live. Full coverage, a hidden taskbar while docked, a locked or disconnected session, sleep and display-off also pause collection.
+
+While paused, the worker sleeps and releases counter and drawing resources. Window notifications trigger a refresh. A 30-second visibility check backs up missed notifications during full screen or occlusion. Locking the session or turning off the display stops periodic checks. On resume, the app starts a fresh baseline to avoid spikes.
+
+## Configuration and shortcuts
+
+Settings are saved immediately in `%LOCALAPPDATA%\StatBar\settings.ini`. Quit first if editing it by hand. The optional startup entry lives in the current user's Windows Run key. Reset keeps the language and startup choice.
+
+| INI field | Values |
+| --- | --- |
+| `Metrics` | Add Network 1, CPU 2, GPU 4 and Disk 8. Use 15 for all four. |
+| `Interval` / `Scale` | Seconds 1, 2, 5, 10 / size 90, 100, 120 |
+| `Theme` | 0 system, 1 light, 2 dark |
+| `Position` | 0 floating corner, 1 tray, 2 custom, 3 weather |
+| `X`, `Y` | Logical pixels from the top-left of the primary work area for a custom position |
+| `Adapter` | Empty for automatic, or a GUID saved by the adapter picker |
+| `Bits`, `PassThrough`, `HideFullscreen`, `English` | 1 enables each option. Set English to 0 for Simplified Chinese. |
+
+Run `StatBar.exe --details`, `--settings` or `--quit`. In the panel, use Tab to move between controls, Enter or Space to select and Esc to close. To uninstall, disable startup, quit from the tray and remove the executable and the settings folder.
+
+## Build and contribute
+
+Use Visual Studio 2022 with Desktop development with C++ and a Windows SDK. In a fresh PowerShell window or x64 Native Tools prompt at the repository root, quit any running copy from this folder first.
+
+```powershell
+.\build.cmd
+.\build.cmd test
+```
+
+The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility` and run `.\build\visibility.exe --occlusion` or `.\build\visibility.exe --interactive`. The latter waits for you to activate the test window, then simulates a browser entering and exiting full screen.
+
+[Report a bug or suggest an improvement](https://github.com/chenyang-charles/StatBar/issues). For layout issues, include your Windows build, display scaling, taskbar alignment and a cropped screenshot with personal details removed. Pull requests are welcome. See the [MIT license](LICENSE).

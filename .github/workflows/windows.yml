@@ -1,0 +1,107 @@
+name: Windows
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test x64
+    runs-on: windows-2022
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+      artifact: windows-x64-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compile StatBar
+        run: .\build.cmd
+
+      - name: Run tests
+        run: .\build.cmd test
+
+      - name: Package a new version on main
+        id: package
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: pwsh
+        run: |
+          # A new branch has an all-zero predecessor. Manual runs can retry a release.
+          if ($env:BEFORE -and $env:BEFORE -ne ('0' * 40)) {
+            $changes = git diff --name-only $env:BEFORE $env:GITHUB_SHA -- VERSION
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to compare versions' }
+            if (!$changes) { exit 0 }
+          }
+          $version = (Get-Content -Raw VERSION).Trim()
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected X.Y.Z in VERSION' }
+          if ((Get-Item StatBar.exe).VersionInfo.ProductVersion -ne $version) {
+            throw 'Update the version in src/app.rc to match VERSION'
+          }
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item -LiteralPath "docs/releases/v$version.md" -Destination dist/notes.md
+          Copy-Item -LiteralPath StatBar.exe -Destination dist/
+          Compress-Archive -LiteralPath StatBar.exe,LICENSE,README.md,README.zh-CN.md,docs -DestinationPath dist/StatBar-win-x64.zip
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
+      - name: Pass the tested binaries to the release job
+        if: steps.package.outputs.tag != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: release-${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+
+      - name: Verify the archive and calculate SHA-256
+        shell: bash
+        run: |
+          unzip -p StatBar-win-x64.zip StatBar.exe | cmp - StatBar.exe
+          sha256sum StatBar.exe StatBar-win-x64.zip > SHA256SUMS.txt
+          printf '\n\n### SHA-256\n\n```text\n' >> notes.md
+          cat SHA256SUMS.txt >> notes.md
+          printf '```\n' >> notes.md
+
+      - name: Publish without replacing an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published. Leaving it unchanged."
+            exit 0
+          fi
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" |
+            jq -r --arg ref "refs/tags/$TAG" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
+            echo "::error::The tag $TAG already points to a different Git object."
+            exit 1
+          fi
+          gh release create "$TAG" StatBar.exe StatBar-win-x64.zip SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "StatBar $TAG" --notes-file notes.md

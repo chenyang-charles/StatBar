@@ -1,0 +1,9 @@
+/build/
+/StatBar.exe
+/StatBar.pdb
+/dist/
+/.vs/
+*.obj
+*.user
+*.pdb
+settings.ini

@@ -1,0 +1,191 @@
+// Integration test against a running StatBar with fullscreen hiding enabled.
+// From an x64 VS developer prompt, in the project root:
+// cl /std:c++17 /EHsc /O2 /W4 /Fobuild\visibility.obj /Febuild\visibility.exe tests\visibility.cpp user32.lib
+// visibility.exe [--occlusion | --fullscreen | --interactive] [--hold-ms 2200]
+// --interactive waits for the test window to receive focus before changing
+// the same window to fullscreen, as a browser would on F11.
+// --hold-ms affects ONLY the non-activating rectangle over the strip.
+#include <windows.h>
+#include <cstdio>
+#include <cwchar>
+#include <cstdlib>
+
+namespace {
+HWND bar;
+HANDLE process;
+bool interactive=false;
+
+bool paused() {
+    return reinterpret_cast<ULONG_PTR>(GetPropW(bar,L"StatBar.Paused")) == 1;
+}
+ULONG_PTR samples() {
+    return reinterpret_cast<ULONG_PTR>(GetPropW(bar,L"StatBar.Samples"));
+}
+bool running() {
+    return IsWindowVisible(bar) && !paused();
+}
+
+struct Cost {
+    ULONGLONG time=GetTickCount64(), ticks=0, cycles=0;
+    Cost() {
+        FILETIME start{},exit{},kernel{},user{};
+        auto count=[](FILETIME t){return (ULONGLONG(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+        if (GetProcessTimes(process,&start,&exit,&kernel,&user)) ticks=count(kernel)+count(user);
+        QueryProcessCycleTime(process,&cycles);
+    }
+};
+
+LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
+    if (msg==WM_TIMER || msg==WM_KEYDOWN || msg==WM_CLOSE) {
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+struct Probe {
+    HWND hwnd{};
+    ~Probe() { if (IsWindow(hwnd)) DestroyWindow(hwnd); }
+    bool show(RECT r,bool full,DWORD timeout) {
+        if (full && interactive) {
+            int unit=GetDpiForSystem();
+            hwnd=CreateWindowExW(WS_EX_APPWINDOW,L"StatBar.Test.Cover",L"StatBar fullscreen test",
+                WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,unit,unit,unit*3,unit,
+                nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            if (!hwnd || !SetTimer(hwnd,1,45000,nullptr)) return false;
+            ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+            if (!wait(40000,[&]{return GetForegroundWindow()==hwnd;})) return false;
+            // Let the foreground event settle before the same-window resize.
+            wait(450,[]{return false;});
+            if (!IsWindow(hwnd) || GetForegroundWindow()!=hwnd) return false;
+            SetWindowLongPtrW(hwnd,GWL_STYLE,WS_POPUP|WS_VISIBLE);
+            SetWindowLongPtrW(hwnd,GWL_EXSTYLE,WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW);
+            if (!SetTimer(hwnd,1,timeout,nullptr) || !SetLayeredWindowAttributes(hwnd,0,1,LWA_ALPHA)) return false;
+            return !!SetWindowPos(hwnd,HWND_TOPMOST,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_FRAMECHANGED);
+        }
+        DWORD ex=WS_EX_TOOLWINDOW|WS_EX_TOPMOST|
+            (full ? WS_EX_LAYERED|WS_EX_TRANSPARENT : WS_EX_NOACTIVATE);
+        hwnd=CreateWindowExW(ex,L"StatBar.Test.Cover",L"StatBar test",WS_POPUP,
+            r.left,r.top,r.right-r.left,r.bottom-r.top,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!hwnd || !SetTimer(hwnd,1,timeout,nullptr)) return false;
+        // Keep the fullscreen probe almost invisible and mouse-transparent.
+        if (full && !SetLayeredWindowAttributes(hwnd,0,1,LWA_ALPHA)) return false;
+        ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+        if (full) SetForegroundWindow(hwnd);
+        return true;
+    }
+    template<typename Check>
+    bool wait(DWORD timeout,Check done) const {
+        auto end=GetTickCount64()+timeout;
+        do {
+            MSG m{};
+            while (PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+            if (!IsWindow(hwnd) || !IsWindow(bar)) return false;
+            if (done()) return true;
+            MsgWaitForMultipleObjectsEx(0,nullptr,20,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        } while (GetTickCount64()<end);
+        return false;
+    }
+};
+
+int check(bool full,DWORD hold) {
+    RECT r{};
+    MONITORINFO screen{};
+    screen.cbSize=sizeof(screen);
+    if (!running() || !GetWindowRect(bar,&r) || IsRectEmpty(&r) ||
+        !GetMonitorInfoW(MonitorFromWindow(bar,MONITOR_DEFAULTTOPRIMARY),&screen)) {
+        puts("Unavailable: the monitor strip must be visible before testing.");
+        return 2;
+    }
+    if (full && EqualRect(&screen.rcMonitor,&screen.rcWork)) {
+        puts("Unavailable: no distinct work area for the fullscreen resize test.");
+        return 2;
+    }
+    Probe probe;
+    ULONGLONG start=GetTickCount64();
+    if (!probe.show(full?screen.rcMonitor:r,full,full?4000:hold+2600)) {
+        printf("Probe setup failed: %lu\n",GetLastError());
+        return 2;
+    }
+    if (interactive) start=GetTickCount64();
+    if (full && !probe.wait(300,[&]{return GetForegroundWindow()==probe.hwnd;})) {
+        puts("Unavailable: Windows did not grant foreground to the fullscreen probe.");
+        return 2;
+    }
+    auto dormant=[&]{return paused() && (!full || !IsWindowVisible(bar));};
+    if (!probe.wait(2400,dormant)) {
+        printf("FAIL: no pause, paused=%d visible=%d\n",paused(),IsWindowVisible(bar));
+        return 1;
+    }
+    Cost before;
+    auto initial=samples();
+    auto during=initial;
+    bool interrupted=false;
+    bool complete=probe.wait(hold+300,[&]{
+        during=samples();
+        interrupted=!dormant() || during!=initial;
+        return interrupted || GetTickCount64()-before.time>=hold;
+    });
+    Cost after;
+    if (!complete || interrupted) {
+        puts("FAIL: sample count or visibility changed during pause, or probe timed out.");
+        return 1;
+    }
+    if (full) {
+        auto& w=screen.rcWork;
+        if (!SetWindowPos(probe.hwnd,nullptr,w.left,w.top,w.right-w.left,w.bottom-w.top,SWP_NOZORDER))
+            return 2;
+    } else {
+        ShowWindow(probe.hwnd,SW_HIDE);
+        KillTimer(probe.hwnd,1);
+    }
+    if (!probe.wait(full?1200:2900,running)) {
+        puts("FAIL: StatBar did not resume.");
+        return 1;
+    }
+    auto resume=GetTickCount64()-after.time;
+    ShowWindow(probe.hwnd,SW_HIDE);
+    KillTimer(probe.hwnd,1);
+    if (initial && !probe.wait(2800,[&]{return running() && samples()!=initial;})) {
+        puts("FAIL: no sample after resume.");
+        return 1;
+    }
+    printf("PASS %s: pause %llu ms, held %llu ms, resume %llu ms, CPU %.3f ms, %llu cycles",
+           full?"fullscreen -> work area":"occluded -> uncovered",
+           before.time-start,after.time-before.time,resume,double(after.ticks-before.ticks)/10000,
+           after.cycles-before.cycles);
+    if (initial) printf(", samples %zu -> %zu -> %zu\n",size_t(initial),size_t(during),size_t(samples()));
+    else puts(", sample counter unavailable");
+    return 0;
+}
+}
+
+int wmain(int argc,wchar_t** argv) {
+    DWORD hold=2200;
+    bool cover=true,full=true;
+    for (int i=1;i<argc;i++) {
+        if (!wcscmp(argv[i],L"--occlusion")) full=false;
+        else if (!wcscmp(argv[i],L"--fullscreen")) cover=false;
+        else if (!wcscmp(argv[i],L"--interactive")) {interactive=true;cover=false;}
+        else if (!wcscmp(argv[i],L"--hold-ms") && i+1<argc) hold=wcstoul(argv[++i],nullptr,10);
+        else return 2;
+    }
+    if ((!cover&&!full) || hold<100 || hold>60000) return 2;
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    bar=FindWindowW(L"StatBar.Monitor.1",nullptr);
+    DWORD pid{};
+    GetWindowThreadProcessId(bar,&pid);
+    process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    WNDCLASSW cls{};
+    cls.lpfnWndProc=proc;
+    cls.hInstance=GetModuleHandleW(nullptr);
+    cls.lpszClassName=L"StatBar.Test.Cover";
+    cls.hbrBackground=GetSysColorBrush(COLOR_3DFACE);
+    if (!bar || !process || !RegisterClassW(&cls)) {
+        puts("Unavailable: start StatBar before running this test.");
+        return 2;
+    }
+    int result=cover?check(false,hold):0;
+    if (!result && full) result=check(true,300);
+    CloseHandle(process);
+    return result;
+}

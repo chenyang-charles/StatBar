@@ -1,0 +1,100 @@
+<p align="center">
+  <img src="docs/images/icon.png" width="76" alt="">
+</p>
+<h1 align="center">StatBar</h1>
+<p align="center">
+  在 Windows 11 任务栏看网速、CPU、GPU 和磁盘读写。全屏时自动暂停。
+</p>
+<p align="center">
+  <a href="https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe"><strong>下载 StatBar.exe</strong></a> ·
+  <a href="https://github.com/chenyang-charles/StatBar/releases/latest">全部下载与校验值</a> ·
+  <a href="README.md">English</a>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-dark.png">
+    <img src="docs/images/bar-light.png" width="476" alt="双行网速，蓝色 CPU 和青绿色 GPU 扇形，磁盘 R/W 速率">
+  </picture>
+</p>
+<p align="center"><sub>Windows 11 x64 · 单文件，免安装 · 无需管理员权限 · MIT</sub></p>
+
+## 下载停了，还是正在解压？
+
+游戏更新时，下载速度突然降到零，看看旁边的 **W** 就知道磁盘是否还在写入。单击状态栏可以查看最近 60 个采样点。进入全屏后，StatBar 会自动隐藏并暂停采样。
+
+<p align="center">
+  <img src="docs/images/overview-zh.png" width="43%" alt="浅色实时概览与四组趋势曲线">
+  &nbsp;&nbsp;
+  <img src="docs/images/settings-zh.png" width="43%" alt="深色设置界面，支持选择网卡、刷新间隔与停靠位置">
+</p>
+<p align="center"><sub>浅色概览与深色设置。以上界面由程序使用示例数据绘制。</sub></p>
+
+## 快速开始
+
+1. 下载 [StatBar.exe](https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe)。也可以下载并解压[便携包](https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar-win-x64.zip)，其中包含程序、中英文说明和许可证。
+2. 双击程序，约一秒后出现第一组读数。第一次启动会根据 Windows 显示语言选择中文或英文，旧版配置保留中文。
+3. 单击状态栏打开详情，点击右上角调节图标进入设置。点击顶部的「中文」或「English」即可切换语言。
+
+发布版未做代码签名。你可以用 `Get-FileHash .\StatBar.exe -Algorithm SHA256` 核对同一版本的 [SHA256SUMS.txt](https://github.com/chenyang-charles/StatBar/releases/latest/download/SHA256SUMS.txt)，也可以按下方步骤自行编译。
+
+## 使用
+
+- 默认停靠在主屏幕底部的天气与开始按钮之间。右键状态栏或托盘中的脉冲图标，选择「设置」可切换至「靠托盘」或「悬浮」。若开启鼠标穿透，可从托盘或再次运行程序进入设置。
+- 悬停在缩短单位的读数上，可查看完整单位。单击打开最近 60 个采样点的曲线，再点右上角的调节图标可修改设置。按 Esc 关闭，Tab 选择控件，空格或回车确认。
+- 在状态栏上按住左键拖动可以自定义悬浮位置。右键菜单的「回到右下角」会切换至悬浮模式。
+- 默认跟随 Windows 系统主题。浅色和深色选项会加上独立背景。在任务栏内，显示大小受实际空位限制。
+- 右键选择「退出 StatBar」可结束进程。若准备移动或删除程序，先关掉已开启的「登录 Windows 时启动」。
+
+## 读数
+
+| 标记 | 含义 |
+| --- | --- |
+| ↓、↑ | 下载、上传。自动模式优先合计已连接的物理网卡，也可在设置里指定一张网卡 |
+| CPU 蓝色扇形 | 采样间隔内系统非空闲时间的占比，可能与计入频率的任务管理器读数略有差异 |
+| GPU 青绿色扇形 | 按进程合并同一 GPU 引擎的运行时间，显示最忙引擎的利用率 |
+| R、W | 所有可访问物理磁盘的读取和写入速率 |
+
+速率使用十进制单位，K、M、G 分别按 1000 进位。网络默认按字节每秒，也可切到比特每秒。磁盘固定按字节每秒。首次采样或数据源不可用时显示「—」。扇形从正上方顺时针填充，单击可查看具体百分比。空间不足时，CPU、GPU 扇形上下排列。极窄时，紫色和橙色圆点表示磁盘读写活动，悬停可展开完整读数。
+
+## 布局与资源
+
+StatBar 在任务栏空白区域上方绘制透明窗口，不向 Explorer 注入代码，不会自行修改 Windows 图标对齐方式。它不会给自己预留固定位置。应用数或托盘尺寸变化后，会重新测量空位。左侧没有合适空位时会尝试右侧，两侧都无法停靠时会回到右下角悬浮。更改布局后可能需要等几秒。
+
+默认每 2 秒刷新。关闭某个指标会停止对应采样。常驻条只在显示值或布局变化时重绘，趋势图只在打开详情时绘制。采样线程使用较低优先级，绘图缓存随窗口释放。监控历史仅存在内存中。
+
+### 自动暂停
+
+- 默认开启「全屏时隐藏并暂停」。主屏全屏游戏、浏览器 F11 全屏和全屏视频触发隐藏。普通网页最大化后如果任务栏仍然可见，读数继续更新。
+- 在采样前检测状态栏是否被其他窗口完全挡住。任务栏自动收起、锁屏、断开会话、显示器关闭和睡眠时也会暂停。多显示器环境以状态栏所在的主屏为准。
+- 暂停期间停止硬件采样和重绘，释放计数器与位图缓存，降低进程内存优先级。前台与窗口位置变化触发重新检测。全屏和遮挡时每 30 秒额外检查一次可见性，防止漏掉系统通知。锁屏或息屏时不保留周期定时器。
+- 恢复时重新建立计数基线，约一秒后显示第一组有效读数。暂停前后的流量、使用率和趋势图不会跨时间段拼接。
+
+程序使用 C++17、Win32 和 GDI+。采集接口包括 GetSystemTimes、GetIfEntry2、GPU Engine PerfLib v2 和 IOCTL_DISK_PERFORMANCE。
+
+## 配置与构建
+
+设置即时保存到 `%LOCALAPPDATA%\StatBar\settings.ini`。也可先退出程序，再编辑文件。登录自启开关单独写入当前用户的 Windows Run 项，恢复默认设置不会改变语言和自启选项。
+
+| 键 | 可用值 |
+| --- | --- |
+| Metrics | 网络 1、CPU 2、GPU 4、磁盘 8，取所选项之和。全部为 15 |
+| Interval | 1、2、5 或 10 秒 |
+| Scale | 90、100 或 120 |
+| Theme | 0 跟随系统，1 浅色，2 深色 |
+| Position | 0 右下角悬浮，1 靠托盘，2 拖动自定义，3 靠天气 |
+| X、Y | 自定义位置相对主屏工作区左上角的逻辑像素 |
+| Adapter | 留空自动选择，或通过界面选择网卡后保存其 GUID |
+| Bits、PassThrough、HideFullscreen | 分别控制网速比特单位、鼠标穿透和全屏隐藏。1 开，0 关 |
+| English | 0 简体中文，1 英文 |
+
+命令行参数支持 `--settings`、`--details`、`--quit`。使用 Visual Studio 2022 的 C++ 桌面工具和 Windows SDK 运行 `build.cmd` 生成单文件程序。编译前先退出运行中的实例。运行 `build.cmd test` 验证配置读写、数值格式、任务栏布局、硬件读取和指标开关。
+
+`build.cmd visibility` 编译可见性测试。StatBar 正在运行时，可以执行 `build\visibility.exe --occlusion` 测试遮挡和恢复。执行 `build\visibility.exe --interactive` 并激活测试窗口，可模拟同一窗口切换全屏及还原。测试检查暂停标志、采样次数及暂停期间的 CPU 时间。
+
+卸载前关闭「登录 Windows 时启动」，从托盘退出，删除程序及配置目录即可。
+
+## 参与项目
+
+欢迎[报告问题、提出想法](https://github.com/chenyang-charles/StatBar/issues)或提交 Pull Request。反馈显示问题时，请附上 Windows 版本、显示缩放比例和任务栏对齐方式。截图时请遮挡个人信息。
+
+采用 [MIT 许可证](LICENSE)。
