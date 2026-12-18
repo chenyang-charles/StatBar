@@ -65,6 +65,11 @@ class App {
     void scheduleSample(UINT milliseconds) {
         SetCoalescableTimer(bar,SampleTimer,milliseconds,nullptr,50);
     }
+    void checkDockOrder(bool transition=false) {
+        if (view!=View::Visible || !ui.inTaskbar) return;
+        if (transition) visibility.watchAnimation(true);
+        if (!active() && !pressing && !inMenu) visibility.restoreDockOrder();
+    }
     static void memoryPriority(ULONG value) {
         // Make inactive pages cheaper for Windows to reclaim under pressure.
         // Do not forcibly evict the entire working set on every Alt+Tab.
@@ -77,6 +82,7 @@ class App {
         if (next!=View::Visible) {
             if (view==View::Visible) {
                 KillTimer(bar,SampleTimer);
+                visibility.watchAnimation(false);
                 worker.configure(cfg,width,height,true);
                 SetPropW(bar,L"StatBar.Paused",reinterpret_cast<HANDLE>(1));
                 closeHint();
@@ -189,9 +195,7 @@ class App {
             forcePaint = false;
         }
         if (!IsWindowVisible(bar)) ShowWindow(bar,SW_SHOWNOACTIVATE);
-        if (ui.inTaskbar && !active() && !pressing && !inMenu && !cfg.passThrough &&
-            WindowFromPoint({barPoint.x+visibleW/2,barPoint.y+visibleH/2})!=bar)
-            SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+        checkDockOrder();
         if (active() && ((!ui.settings && frame.sampled) || dockChanged)) paintPanel();
     }
     void paintPanel() {
@@ -438,8 +442,12 @@ class App {
             case Updated: update(); return 0;
             case WM_TIMER:
                 if (wp==SampleTimer) refreshView(false,true);
-                else if (wp==Visibility::NotifyTimer || wp==Visibility::Watchdog) refreshView();
+                else if (wp==Visibility::DockSettleTimer) {
+                    visibility.watchAnimation(false);
+                    checkDockOrder();
+                } else if (wp==Visibility::NotifyTimer || wp==Visibility::Watchdog) refreshView();
                 return 0;
+            case TaskbarOrderChanged: checkDockOrder(wp!=0); return 0;
             case VisibilityChanged: refreshView(); return 0;
             case WM_WTSSESSION_CHANGE:
                 visibility.session(wp);

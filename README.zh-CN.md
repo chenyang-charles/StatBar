@@ -91,6 +91,8 @@ StatBar 在任务栏空白区域上方绘制透明窗口，不向 Explorer 注�
 
 `build.cmd visibility` 编译可见性测试。StatBar 正在运行时，可以执行 `build\visibility.exe --occlusion` 测试遮挡和恢复。执行 `build\visibility.exe --interactive` 并激活测试窗口，可模拟同一窗口切换全屏及还原。测试检查暂停标志、采样次数及暂停期间的 CPU 时间。
 
+状态栏停靠时，可运行 `build\visibility.exe --taskbar` 测试窗口层级。测试会最小化并还原自己的窗口，每次切换模拟两次任务栏遮挡，检查状态栏能否在不暂停采样、不等待下次刷新的情况下回到任务栏上方。
+
 卸载前关闭「登录 Windows 时启动」，从托盘退出，删除程序及配置目录即可。
 
 ## 参与项目

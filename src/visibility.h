@@ -3,9 +3,10 @@
 
 namespace statbar {
 constexpr UINT VisibilityChanged = WM_APP + 15;
+constexpr UINT TaskbarOrderChanged = WM_APP + 16;
 enum class View { Visible, Covered, Fullscreen, TaskbarHidden, ScreenOff };
 
-// Owned by the UI thread. WinEvent callbacks only coalesce a pending check.
+// Owned by the UI thread. WinEvent callbacks schedule work on the bar window.
 class Visibility {
 public:
     void attach(HWND window);
@@ -13,12 +14,15 @@ public:
     void session(WPARAM event);
     bool power(WPARAM event, LPARAM data);
     View check(bool dock, bool hideFullscreen, bool interacting);
+    void watchAnimation(bool enable);
+    void restoreDockOrder() const;
     bool desktopOff() const {return screenOff || locked || disconnected || sleeping;}
     static constexpr UINT_PTR NotifyTimer = 52;
     static constexpr UINT_PTR Watchdog = 53;
+    static constexpr UINT_PTR DockSettleTimer = 54;
 private:
     HWND bar{}, tracked{};
-    HWINEVENTHOOK foreground{}, moved{}, closed{};
+    HWINEVENTHOOK foreground{}, minimize{}, moved{}, closed{}, reorder{};
     HPOWERNOTIFY display{};
     bool locked=false, disconnected=false, screenOff=false, sleeping=false, registered=false;
     bool pending=false;

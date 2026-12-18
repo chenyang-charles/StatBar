@@ -13,6 +13,14 @@ constexpr DWORD Flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
 bool contains(const RECT& a,const RECT& b) {
     return a.left<=b.left && a.top<=b.top && a.right>=b.right && a.bottom>=b.bottom;
 }
+HWND rootAt(LONG x,LONG y) {
+    return GetAncestor(WindowFromPoint({x,y}),GA_ROOT);
+}
+bool above(HWND window,HWND bar) {
+    HWND prev=GetWindow(bar,GW_HWNDPREV);
+    for (int i=0;prev && prev!=window && i<64;++i) prev=GetWindow(prev,GW_HWNDPREV);
+    return prev==window;
+}
 bool isFullscreen(HWND window, HWND taskbar, const MONITORINFO& screen) {
     RECT r{};
     if (!window || window==taskbar || !IsWindowVisible(window) || IsIconic(window) ||
@@ -38,11 +46,15 @@ void Visibility::attach(HWND window) {
     display=RegisterPowerSettingNotification(bar,&GUID_SESSION_DISPLAY_STATUS,DEVICE_NOTIFY_WINDOW_HANDLE);
     foreground=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,nullptr,
                                event,0,0,Flags);
+    minimize=SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART,EVENT_SYSTEM_MINIMIZEEND,nullptr,
+                             event,0,0,Flags);
 }
 void Visibility::detach() {
     owner=nullptr;
+    watchAnimation(false);
     watch(nullptr,false);
     if (foreground) UnhookWinEvent(foreground);
+    if (minimize) UnhookWinEvent(minimize);
     if (registered) WTSUnRegisterSessionNotification(bar);
     if (display) UnregisterPowerSettingNotification(display);
     KillTimer(bar,NotifyTimer);
@@ -50,8 +62,20 @@ void Visibility::detach() {
 }
 void CALLBACK Visibility::event(HWINEVENTHOOK,DWORD type,HWND hwnd,LONG object,LONG child,DWORD,DWORD) {
     auto self=owner;
-    if (!self || self->pending || self->desktopOff()) return;
-    if (type!=EVENT_SYSTEM_FOREGROUND && (object!=OBJID_WINDOW || child!=0 || hwnd!=self->tracked)) return;
+    if (!self || self->desktopOff()) return;
+    if (type==EVENT_OBJECT_REORDER) {
+        // Only a top-level Z-order change matters. It must not restart the
+        // animation window or trigger CPU/GPU sampling.
+        if (self->reorder && object==OBJID_CLIENT && !child && hwnd==GetDesktopWindow())
+            PostMessageW(self->bar,TaskbarOrderChanged,0,0);
+        return;
+    }
+    // A taskbar click can change stacking even without a new foreground
+    // window. Don't wait for the throttled visibility check or a sample.
+    if (type==EVENT_SYSTEM_FOREGROUND || type==EVENT_SYSTEM_MINIMIZESTART || type==EVENT_SYSTEM_MINIMIZEEND)
+        PostMessageW(self->bar,TaskbarOrderChanged,1,0);
+    else if (object!=OBJID_WINDOW || child!=0 || hwnd!=self->tracked) return;
+    if (self->pending) return;
     self->pending=SetTimer(self->bar,NotifyTimer,80,nullptr)!=0;
     if (!self->pending) PostMessageW(self->bar,VisibilityChanged,0,0);
 }
@@ -95,12 +119,30 @@ bool Visibility::power(WPARAM type,LPARAM data) {
     }
     return false;
 }
+void Visibility::watchAnimation(bool enable) {
+    // Watch late taskbar raises only during the minimize/restore animation.
+    // Bursts share one hook and one final check. Never poll while idle.
+    if (enable && SetTimer(bar,DockSettleTimer,400,nullptr)) {
+        if (!reorder) reorder=SetWinEventHook(EVENT_OBJECT_REORDER,EVENT_OBJECT_REORDER,
+                                             nullptr,event,0,0,Flags);
+    } else {
+        KillTimer(bar,DockSettleTimer);
+        if (reorder) UnhookWinEvent(reorder);
+        reorder=nullptr;
+    }
+}
+void Visibility::restoreDockOrder() const {
+    RECT r{};
+    if (!IsWindowVisible(bar) || !GetWindowRect(bar,&r)) return;
+    HWND hit=rootAt((r.left+r.right)/2,(r.top+r.bottom)/2);
+    // Only correct Explorer's taskbar, never raise over a real occluder.
+    if (!hit || hit==bar || hit!=FindWindowW(L"Shell_TrayWnd",nullptr)) return;
+    if ((GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && !above(hit,bar)) return;
+    SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+}
 HWND Visibility::coveringWindow(HWND taskbar) const {
     RECT r{}, bounds{};
     if (!IsWindowVisible(bar) || !GetWindowRect(bar,&r) || IsRectEmpty(&r)) return nullptr;
-    auto rootAt=[](LONG x,LONG y) {
-        return GetAncestor(WindowFromPoint({x,y}),GA_ROOT);
-    };
     HWND top=rootAt((r.left+r.right)/2,(r.top+r.bottom)/2);
     if (!top || top==bar || top==taskbar || top==GetShellWindow() || !GetWindowRect(top,&bounds) ||
         !contains(bounds,r)) return nullptr;
@@ -108,11 +150,7 @@ HWND Visibility::coveringWindow(HWND taskbar) const {
     GetWindowThreadProcessId(top,&pid);
     if (pid==GetCurrentProcessId()) return nullptr;
     // A click-through strip also hits windows underneath it. Verify Z-order.
-    if (GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) {
-        HWND prev=GetWindow(bar,GW_HWNDPREV);
-        for (int i=0;prev && prev!=top && i<64;++i) prev=GetWindow(prev,GW_HWNDPREV);
-        if (prev!=top) return nullptr;
-    }
+    if ((GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && !above(top,bar)) return nullptr;
     if (rootAt(r.left+1,r.top+1)!=top || rootAt(r.right-2,r.bottom-2)!=top ||
         rootAt(r.right-2,r.top+1)!=top || rootAt(r.left+1,r.bottom-2)!=top) return nullptr;
     return top;

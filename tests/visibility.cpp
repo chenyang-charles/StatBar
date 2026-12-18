@@ -1,7 +1,8 @@
 // Integration test against a running StatBar with fullscreen hiding enabled.
 // From an x64 VS developer prompt, in the project root:
 // cl /std:c++17 /EHsc /O2 /W4 /Fobuild\visibility.obj /Febuild\visibility.exe tests\visibility.cpp user32.lib
-// visibility.exe [--occlusion | --fullscreen | --interactive] [--hold-ms 2200]
+// visibility.exe [--occlusion | --fullscreen | --interactive | --taskbar] [--hold-ms 2200]
+// --taskbar exercises minimize/restore with a docked strip and a visible taskbar.
 // --interactive waits for the test window to receive focus before changing
 // the same window to fullscreen, as a browser would on F11.
 // --hold-ms affects ONLY the non-activating rectangle over the strip.
@@ -9,6 +10,8 @@
 #include <cstdio>
 #include <cwchar>
 #include <cstdlib>
+#include <chrono>
+#include <initializer_list>
 
 namespace {
 HWND bar;
@@ -87,6 +90,75 @@ struct Probe {
     }
 };
 
+// WindowFromPoint can see through a click-through strip even when correctly
+// stacked. Check the two top-level windows in actual front-to-back order.
+bool aboveTaskbar(HWND taskbar) {
+    HWND w=GetTopWindow(nullptr);
+    for (int i=0;w && i<256;++i,w=GetWindow(w,GW_HWNDNEXT)) {
+        if (w==bar) return true;
+        if (w==taskbar) return false;
+    }
+    return false;
+}
+
+int checkTaskbar() {
+    HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    RECT r{},t{},overlap{};
+    if (!running() || !IsWindowVisible(taskbar) || !GetWindowRect(bar,&r) ||
+        !GetWindowRect(taskbar,&t) || !IntersectRect(&overlap,&r,&t) ||
+        !(GetWindowLongPtrW(taskbar,GWL_EXSTYLE)&WS_EX_TOPMOST) || !aboveTaskbar(taskbar)) {
+        puts("Unavailable: dock StatBar above a visible, always-on-top taskbar.");
+        return 2;
+    }
+    Probe probe;
+    int unit=GetDpiForSystem();
+    probe.hwnd=CreateWindowExW(WS_EX_APPWINDOW,L"StatBar.Test.Cover",L"StatBar taskbar test",
+        WS_OVERLAPPEDWINDOW,unit,unit,unit*3,unit*2,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if (!probe.hwnd) return 2;
+    ShowWindow(probe.hwnd,SW_SHOW);
+    SetForegroundWindow(probe.hwnd);
+    if (!probe.wait(500,[&]{return GetForegroundWindow()==probe.hwnd;})) {
+        puts("Unavailable: Windows did not grant foreground to the taskbar probe.");
+        return 2;
+    }
+    constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    using namespace std::chrono;
+    int result=0;
+    for (int action:{SW_MINIMIZE,SW_RESTORE}) {
+        // Reproduce the shell winning Z-order without moving or activating
+        // Explorer. Only change the running test strip, never other apps.
+        auto coverStrip=[&]{return SetWindowPos(bar,taskbar,0,0,0,0,flags);};
+        auto start=steady_clock::now();
+        auto elapsed=[&]{return duration_cast<milliseconds>(steady_clock::now()-start).count();};
+        if (!coverStrip()) return 2;
+        ShowWindow(probe.hwnd,action);
+        bool sawPause=false,sawHide=false,failed=false;
+        long long first=-1,second=-1,lateStart=-1;
+        bool complete=probe.wait(2500,[&]{
+            auto now=elapsed();
+            sawPause|=paused();
+            sawHide|=!IsWindowVisible(bar);
+            // Exercise a second reorder after the foreground event has
+            // settled, as can happen near the end of the shell animation.
+            if (lateStart<0 && now>=180) {
+                if (!coverStrip()) {failed=true; return true;}
+                lateStart=now;
+            }
+            if (!aboveTaskbar(taskbar)) return false;
+            if (lateStart<0 && first<0) first=elapsed();
+            if (lateStart>=0 && second<0) second=elapsed()-lateStart;
+            return running() && now>=650;
+        });
+        bool ok=complete && !failed && !sawPause && !sawHide &&
+                first>=0 && first<150 && second>=0 && second<150;
+        printf("%s %s: recovery %lld ms, late reorder %lld ms, paused=%d hidden=%d\n",
+               ok?"PASS":"FAIL",action==SW_MINIMIZE?"minimize":"restore",first,second,sawPause,sawHide);
+        if (!ok) result=1;
+        if ((!complete || failed) && running()) SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,flags);
+    }
+    return result;
+}
+
 int check(bool full,DWORD hold) {
     RECT r{};
     MONITORINFO screen{};
@@ -161,9 +233,10 @@ int check(bool full,DWORD hold) {
 
 int wmain(int argc,wchar_t** argv) {
     DWORD hold=2200;
-    bool cover=true,full=true;
+    bool cover=true,full=true,taskbar=false;
     for (int i=1;i<argc;i++) {
-        if (!wcscmp(argv[i],L"--occlusion")) full=false;
+        if (!wcscmp(argv[i],L"--taskbar") && argc==2) taskbar=true;
+        else if (!wcscmp(argv[i],L"--occlusion")) full=false;
         else if (!wcscmp(argv[i],L"--fullscreen")) cover=false;
         else if (!wcscmp(argv[i],L"--interactive")) {interactive=true;cover=false;}
         else if (!wcscmp(argv[i],L"--hold-ms") && i+1<argc) hold=wcstoul(argv[++i],nullptr,10);
@@ -184,8 +257,12 @@ int wmain(int argc,wchar_t** argv) {
         puts("Unavailable: start StatBar before running this test.");
         return 2;
     }
-    int result=cover?check(false,hold):0;
-    if (!result && full) result=check(true,300);
+    int result=0;
+    if (taskbar) result=checkTaskbar();
+    else {
+        if (cover) result=check(false,hold);
+        if (!result && full) result=check(true,300);
+    }
     CloseHandle(process);
     return result;
 }
