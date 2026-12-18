@@ -98,3 +98,5 @@ StatBar 在任务栏空白区域上方绘制透明窗口，不向 Explorer 注�
 欢迎[报告问题、提出想法](https://github.com/chenyang-charles/StatBar/issues)或提交 Pull Request。反馈显示问题时，请附上 Windows 版本、显示缩放比例和任务栏对齐方式。截图时请遮挡个人信息。
 
 采用 [MIT 许可证](LICENSE)。
+
+分享 StatBar 时，可以配上[中文介绍图](https://raw.githubusercontent.com/chenyang-charles/StatBar/main/media/StatBar-zh.png)或[英文介绍图](https://raw.githubusercontent.com/chenyang-charles/StatBar/main/media/StatBar-en.png)，附上[最新版下载链接](https://github.com/chenyang-charles/StatBar/releases/latest)。

@@ -93,3 +93,5 @@ Use Visual Studio 2022 with Desktop development with C++ and a Windows SDK. In a
 The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility` and run `.\build\visibility.exe --occlusion` or `.\build\visibility.exe --interactive`. The latter waits for you to activate the test window, then simulates a browser entering and exiting full screen.
 
 [Report a bug or suggest an improvement](https://github.com/chenyang-charles/StatBar/issues). For layout issues, include your Windows build, display scaling, taskbar alignment and a cropped screenshot with personal details removed. Pull requests are welcome. See the [MIT license](LICENSE).
+
+Sharing StatBar? Use the [English](https://raw.githubusercontent.com/chenyang-charles/StatBar/main/media/StatBar-en.png) or [Chinese](https://raw.githubusercontent.com/chenyang-charles/StatBar/main/media/StatBar-zh.png) preview image and link to the [latest release](https://github.com/chenyang-charles/StatBar/releases/latest).
