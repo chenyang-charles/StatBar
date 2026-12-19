@@ -19,6 +19,7 @@ public:
     void start(HWND target);
     void configure(const Config& config, int width, int height, bool paused);
     void requestSample();
+    void requestLayout(bool remeasure=false);
     bool take(Frame& frame);
 private:
     void run();
@@ -33,6 +34,7 @@ private:
     HANDLE signal = CreateEventW(nullptr,FALSE,FALSE,nullptr);
     std::thread thread;
     bool stop = false, ready = false, sampleRequested = false, resetRequested = false;
+    bool remeasureRequested = false;
     Frame latest;
 };
 } // namespace statbar

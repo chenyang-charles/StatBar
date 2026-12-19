@@ -1,4 +1,5 @@
 #include "visibility.h"
+#include "placement.h"
 #include <wtsapi32.h>
 #include <dwmapi.h>
 #include <cstring>
@@ -21,11 +22,12 @@ bool above(HWND window,HWND bar) {
     for (int i=0;prev && prev!=window && i<64;++i) prev=GetWindow(prev,GW_HWNDPREV);
     return prev==window;
 }
-bool isStartHost(HWND window) {
+bool isShellMenu(HWND window) {
     // On Windows 11, SearchHost can own the foreground throughout Start.
     wchar_t cls[64]{};
     if (!window || !GetClassNameW(window,cls,ARRAYSIZE(cls)) ||
-        wcscmp(cls,L"Windows.UI.Core.CoreWindow")) return false;
+        (wcscmp(cls,L"Windows.UI.Core.CoreWindow") && wcscmp(cls,L"XamlExplorerHostIslandWindow")))
+        return false;
     DWORD pid{};
     GetWindowThreadProcessId(window,&pid);
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
@@ -36,12 +38,18 @@ bool isStartHost(HWND window) {
     CloseHandle(process);
     const wchar_t* name=ok ? wcsrchr(path,L'\\') : nullptr;
     return name && (!_wcsicmp(name+1,L"StartMenuExperienceHost.exe") ||
-                    !_wcsicmp(name+1,L"SearchHost.exe"));
+                    !_wcsicmp(name+1,L"SearchHost.exe") ||
+                    !_wcsicmp(name+1,L"ShellExperienceHost.exe") ||
+                    !_wcsicmp(name+1,L"ShellHost.exe"));
+}
+bool cloaked(HWND window) {
+    DWORD hidden{};
+    return SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&hidden,sizeof(hidden))) && hidden;
 }
 bool isFullscreen(HWND window, HWND taskbar, const MONITORINFO& screen) {
     RECT r{};
     if (!window || window==taskbar || !IsWindowVisible(window) || IsIconic(window) ||
-        !GetWindowRect(window,&r) || !contains(r,screen.rcMonitor)) return false;
+        !GetWindowRect(window,&r) || !contains(r,screen.rcMonitor) || cloaked(window)) return false;
     wchar_t name[64]{};
     GetClassNameW(window,name,ARRAYSIZE(name));
     if (!wcscmp(name,L"WorkerW") || !wcscmp(name,L"Progman") || window==GetShellWindow()) return false;
@@ -65,42 +73,87 @@ void Visibility::attach(HWND window) {
                                event,0,0,Flags);
     minimize=SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART,EVENT_SYSTEM_MINIMIZEEND,nullptr,
                              event,0,0,Flags);
+    desktop=SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH,EVENT_SYSTEM_DESKTOPSWITCH,nullptr,
+                            event,0,0,Flags);
 }
 void Visibility::detach() {
     owner=nullptr;
     watchAnimation(false);
     watch(nullptr,false);
+    watchTaskbar(nullptr);
     if (foreground) UnhookWinEvent(foreground);
     if (minimize) UnhookWinEvent(minimize);
+    if (desktop) UnhookWinEvent(desktop);
     if (registered) WTSUnRegisterSessionNotification(bar);
     if (display) UnregisterPowerSettingNotification(display);
     KillTimer(bar,NotifyTimer);
     KillTimer(bar,Watchdog);
+    KillTimer(bar,MenuExitTimer);
+    KillTimer(bar,MenuReleaseTimer);
 }
-void CALLBACK Visibility::event(HWINEVENTHOOK,DWORD type,HWND hwnd,LONG object,LONG child,DWORD,DWORD) {
+void Visibility::queueOrder(bool transition) {
+    transitionPending |= transition;
+    if (!orderPending) orderPending=PostMessageW(bar,TaskbarOrderChanged,0,0)!=FALSE;
+}
+void Visibility::positionChanged(const WINDOWPOS& pos) {
+    // Some tools lower the strip directly, outside Explorer's UI thread.
+    if (shell && !(pos.flags&SWP_NOZORDER) && pos.hwndInsertAfter==shell) queueOrder(false);
+}
+bool Visibility::takeTransition() {
+    orderPending=false;
+    bool transition=transitionPending;
+    transitionPending=false;
+    return transition;
+}
+void CALLBACK Visibility::event(HWINEVENTHOOK hook,DWORD type,HWND hwnd,LONG object,LONG child,DWORD,DWORD) {
     auto self=owner;
     if (!self || self->desktopOff()) return;
     if (type==EVENT_OBJECT_REORDER) {
-        // Only a top-level Z-order change matters. It must not restart the
-        // animation window or trigger CPU/GPU sampling.
-        if (self->reorder && object==OBJID_CLIENT && !child && hwnd==GetDesktopWindow())
-            PostMessageW(self->bar,TaskbarOrderChanged,0,0);
-        return;
+        if (object!=OBJID_CLIENT || child || hwnd!=GetDesktopWindow()) return;
+        // Lowering a covering window need not move, hide or deactivate it.
+        if (hook!=self->closed) {
+            if (hook==self->reorder || hook==self->shellOrder) self->queueOrder(false);
+            return;
+        }
+    } else if (type==EVENT_SYSTEM_FOREGROUND || type==EVENT_SYSTEM_MINIMIZESTART ||
+               type==EVENT_SYSTEM_MINIMIZEEND || type==EVENT_SYSTEM_DESKTOPSWITCH) {
+        self->queueOrder(true);
+    } else {
+        if (object!=OBJID_WINDOW || child || !hwnd) return;
+        if (hwnd==self->shell) {
+            self->layoutPending=true;
+            if (type==EVENT_OBJECT_SHOW) self->queueOrder(true);
+        } else if (self->shell && (hook==self->shellMove || hook==self->shellOrder) &&
+                   IsChild(self->shell,hwnd)) {
+            // Legacy task list / notification area can move inside an
+            // unchanged outer taskbar, including at long sample intervals.
+            self->layoutPending=true;
+        } else if (hwnd!=self->tracked) return;
     }
-    // A taskbar click can change stacking even without a new foreground
-    // window. Don't wait for the throttled visibility check or a sample.
-    if (type==EVENT_SYSTEM_FOREGROUND || type==EVENT_SYSTEM_MINIMIZESTART || type==EVENT_SYSTEM_MINIMIZEEND)
-        PostMessageW(self->bar,TaskbarOrderChanged,1,0);
-    else if (object!=OBJID_WINDOW || child!=0 || hwnd!=self->tracked) return;
     if (self->pending) return;
     self->pending=SetTimer(self->bar,NotifyTimer,80,nullptr)!=0;
     if (!self->pending) PostMessageW(self->bar,VisibilityChanged,0,0);
+}
+void Visibility::watchTaskbar(HWND taskbar) {
+    if (shell==taskbar && (!taskbar || (shellOrder && shellMove))) return;
+    if (shellOrder) UnhookWinEvent(shellOrder);
+    if (shellMove) UnhookWinEvent(shellMove);
+    shellOrder=shellMove=nullptr;
+    shell=taskbar;
+    DWORD tid=taskbar ? GetWindowThreadProcessId(taskbar,nullptr) : 0;
+    if (!tid) return;
+    // Explorer can restack the taskbar long after a minimize animation, or
+    // without a foreground change. Limit persistent hooks to its UI thread.
+    shellOrder=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_REORDER,nullptr,event,0,tid,Flags);
+    shellMove=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
+                              nullptr,event,0,tid,Flags);
 }
 void Visibility::watch(HWND target,bool cover) {
     if (tracked==target && bool(closed)==cover && (!target || moved)) return;
     if (moved) UnhookWinEvent(moved);
     if (closed) UnhookWinEvent(closed);
-    moved=closed=nullptr;
+    if (cloak) UnhookWinEvent(cloak);
+    moved=closed=cloak=nullptr;
     tracked=target;
     DWORD tid=target ? GetWindowThreadProcessId(target,nullptr) : 0;
     if (!tid || tid==GetCurrentThreadId()) return;
@@ -108,8 +161,10 @@ void Visibility::watch(HWND target,bool cover) {
     // F11 can change its bounds without ever changing foreground ownership.
     moved=SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE,EVENT_OBJECT_LOCATIONCHANGE,
                           nullptr,event,0,tid,Flags);
-    if (cover) closed=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_HIDE,
-                                      nullptr,event,0,tid,Flags);
+    if (cover) {
+        closed=SetWinEventHook(EVENT_OBJECT_DESTROY,EVENT_OBJECT_REORDER,nullptr,event,0,tid,Flags);
+        cloak=SetWinEventHook(EVENT_OBJECT_CLOAKED,EVENT_OBJECT_UNCLOAKED,nullptr,event,0,tid,Flags);
+    }
 }
 void Visibility::session(WPARAM type) {
     switch (type) {
@@ -148,23 +203,45 @@ void Visibility::watchAnimation(bool enable) {
         reorder=nullptr;
     }
 }
-HWND Visibility::restoreDockOrder() {
-    RECT r{};
-    if (!IsWindowVisible(bar) || !GetWindowRect(bar,&r)) return nullptr;
-    HWND hit=rootAt((r.left+r.right)/2,(r.top+r.bottom)/2);
-    // Start raises the taskbar above topmost apps without changing normal
-    // Z-order. Prepare the display as soon as Start takes the foreground,
-    // before the taskbar changes layers and stops accepting new children.
-    HWND front=GetForegroundWindow();
+bool Visibility::shellMenu(HWND front) {
     if (front!=checkedFront) {
         checkedFront=front;
-        startOpen=isStartHost(front);
+        bool open=isShellMenu(front);
+        if (open) {
+            menuClosedAt=0;
+            KillTimer(bar,MenuExitTimer);
+            KillTimer(bar,MenuReleaseTimer);
+        } else if (menuOpen && shell) {
+            menuClosedAt=GetTickCount64();
+            SetTimer(bar,MenuExitTimer,140,nullptr);
+            SetTimer(bar,MenuReleaseTimer,1550,nullptr);
+        }
+        menuOpen=open;
     }
-    // Only correct Explorer's taskbar, never raise over a real occluder.
-    if (!hit || (hit==bar && !startOpen)) return nullptr;
+    return menuOpen;
+}
+bool Visibility::keepMenuWindow() const {
+    return menuClosedAt && GetTickCount64()-menuClosedAt<1500;
+}
+HWND Visibility::restoreDockOrder(bool hasMirror) {
+    HWND front=GetForegroundWindow();
+    bool open=shellMenu(front);
+    // Prepare even if a resumed strip is waiting for its first worker frame.
+    // Windows stops accepting new children once the taskbar changes layers.
+    if (!IsWindowVisible(bar)) return open ? FindWindowW(L"Shell_TrayWnd",nullptr) : nullptr;
+    RECT r{};
+    if (!GetWindowRect(bar,&r)) return nullptr;
+    HWND hit=rootAt((r.left+r.right)/2,(r.top+r.bottom)/2);
+    if (!open && !hasMirror && (!hit || hit==bar)) return nullptr;
     HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
-    if (hit!=bar && hit!=taskbar) return nullptr;
-    if (startOpen) return taskbar;
+    // Activation may briefly be empty between Start and Search. Destroying
+    // the child in that gap would make it impossible to replace until exit.
+    if (open) return taskbar;
+    // The compositor can still show the taskbar in front for a frame after
+    // hit testing has switched back to the strip. Allow that frame to finish.
+    if (hasMirror && menuClosedAt && GetTickCount64()-menuClosedAt<120) return taskbar;
+    // Only correct Explorer's taskbar, never raise over a real occluder.
+    if (!hit || hit!=taskbar) return nullptr;
     if (!(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) || above(hit,bar))
         SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
     return nullptr;
@@ -177,7 +254,7 @@ HWND Visibility::coveringWindow(HWND taskbar) const {
         !contains(bounds,r)) return nullptr;
     DWORD pid=0;
     GetWindowThreadProcessId(top,&pid);
-    if (pid==GetCurrentProcessId()) return nullptr;
+    if (pid==GetCurrentProcessId() || cloaked(top) || (menuOpen && top==checkedFront)) return nullptr;
     // A click-through strip also hits windows underneath it. Verify Z-order.
     if ((GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && !above(top,bar)) return nullptr;
     if (rootAt(r.left+1,r.top+1)!=top || rootAt(r.right-2,r.bottom-2)!=top ||
@@ -186,21 +263,30 @@ HWND Visibility::coveringWindow(HWND taskbar) const {
 }
 View Visibility::check(bool dock,bool hideFullscreen,bool interacting) {
     if (pending) { KillTimer(bar,NotifyTimer); pending=false; }
-    if (desktopOff()) { watch(nullptr,false); return View::ScreenOff; }
+    if (desktopOff()) {
+        watchTaskbar(nullptr);
+        watch(nullptr,false);
+        KillTimer(bar,MenuExitTimer);
+        KillTimer(bar,MenuReleaseTimer);
+        menuClosedAt=0;
+        return View::ScreenOff;
+    }
     HWND front=GetForegroundWindow();
     HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    bool menu=shellMenu(front);
     MONITORINFO screen{};
     screen.cbSize=sizeof(screen);
     if (!interacting && GetMonitorInfoW(MonitorFromPoint({},MONITOR_DEFAULTTOPRIMARY),&screen)) {
-        if (hideFullscreen && isFullscreen(front,taskbar,screen)) {
-            watch(front,false);
+        if (hideFullscreen && !menu && isFullscreen(front,taskbar,screen)) {
+            watchTaskbar(nullptr);
+            watch(front,true);
             return View::Fullscreen;
         }
+        watchTaskbar(dock ? taskbar : nullptr);
         RECT t{};
         if (dock && taskbar && GetWindowRect(taskbar,&t) &&
-            t.left==screen.rcMonitor.left && t.right==screen.rcMonitor.right &&
-            (t.bottom>screen.rcMonitor.bottom || !IsWindowVisible(taskbar))) {
-            watch(taskbar,true);
+            taskbarState(screen.rcMonitor,t,IsWindowVisible(taskbar)!=FALSE)==TaskbarState::Hidden) {
+            watch(nullptr,false);
             return View::TaskbarHidden;
         }
         if (HWND cover=coveringWindow(taskbar)) {

@@ -1,7 +1,8 @@
 // Integration test against a running StatBar with fullscreen hiding enabled.
 // From an x64 VS developer prompt, in the project root:
 // cl /std:c++17 /EHsc /O2 /W4 /Fobuild\visibility.obj /Febuild\visibility.exe tests\visibility.cpp user32.lib
-// visibility.exe [--occlusion | --fullscreen | --interactive | --taskbar | --start] [--hold-ms 2200]
+// visibility.exe [--occlusion | --lower | --fullscreen | --interactive | --taskbar | --start] [--hold-ms 2200]
+// --lower uncovers the strip by changing only the covering window's Z-order.
 // --start observes one manual open/close of Start. It sends no keystrokes.
 // --taskbar exercises minimize/restore with a docked strip and a visible taskbar.
 // --interactive waits for the test window to receive focus before changing
@@ -197,7 +198,7 @@ int checkTaskbar() {
         if (!coverStrip()) return 2;
         ShowWindow(probe.hwnd,action);
         bool sawPause=false,sawHide=false,failed=false;
-        long long first=-1,second=-1,lateStart=-1;
+        long long first=-1,second=-1,lateStart=-1,independent=-1,afterAnimation=-1;
         bool complete=probe.wait(2500,[&]{
             auto now=elapsed();
             sawPause|=paused();
@@ -208,22 +209,28 @@ int checkTaskbar() {
                 if (!coverStrip()) {failed=true; return true;}
                 lateStart=now;
             }
+            // Exercise a raise after the temporary animation hook expires.
+            if (independent<0 && now>=750) {
+                if (!coverStrip()) {failed=true; return true;}
+                independent=now;
+            }
             if (!aboveTaskbar(taskbar)) return false;
             if (lateStart<0 && first<0) first=elapsed();
             if (lateStart>=0 && second<0) second=elapsed()-lateStart;
-            return running() && now>=650;
+            if (independent>=0 && afterAnimation<0) afterAnimation=elapsed()-independent;
+            return running() && now>=950;
         });
         bool ok=complete && !failed && !sawPause && !sawHide &&
-                first>=0 && first<150 && second>=0 && second<150;
-        printf("%s %s: recovery %lld ms, late reorder %lld ms, paused=%d hidden=%d\n",
-               ok?"PASS":"FAIL",action==SW_MINIMIZE?"minimize":"restore",first,second,sawPause,sawHide);
+                first>=0 && first<150 && second>=0 && second<150 && afterAnimation>=0 && afterAnimation<150;
+        printf("%s %s: recovery %lld ms, late reorder %lld ms, after animation %lld ms, paused=%d hidden=%d\n",
+               ok?"PASS":"FAIL",action==SW_MINIMIZE?"minimize":"restore",first,second,afterAnimation,sawPause,sawHide);
         if (!ok) result=1;
         if ((!complete || failed) && running()) SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,flags);
     }
     return result;
 }
 
-int check(bool full,DWORD hold) {
+int check(bool full,DWORD hold,bool lower=false) {
     RECT r{};
     MONITORINFO screen{};
     screen.cbSize=sizeof(screen);
@@ -238,7 +245,7 @@ int check(bool full,DWORD hold) {
     }
     Probe probe;
     ULONGLONG start=GetTickCount64();
-    if (!probe.show(full?screen.rcMonitor:r,full,full?4000:hold+2600)) {
+    if (!probe.show(full?screen.rcMonitor:r,full,full?4000:hold+12500)) {
         printf("Probe setup failed: %lu\n",GetLastError());
         return 2;
     }
@@ -248,7 +255,8 @@ int check(bool full,DWORD hold) {
         return 2;
     }
     auto dormant=[&]{return paused() && (!full || !IsWindowVisible(bar));};
-    if (!probe.wait(2400,dormant)) {
+    // A non-activating cover may be detected at the next sample (up to 10 s).
+    if (!probe.wait(full?2400:11000,dormant)) {
         printf("FAIL: no pause, paused=%d visible=%d\n",paused(),IsWindowVisible(bar));
         return 1;
     }
@@ -270,6 +278,9 @@ int check(bool full,DWORD hold) {
         auto& w=screen.rcWork;
         if (!SetWindowPos(probe.hwnd,nullptr,w.left,w.top,w.right-w.left,w.bottom-w.top,SWP_NOZORDER))
             return 2;
+    } else if (lower) {
+        if (!SetWindowPos(probe.hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE))
+            return 2;
     } else {
         ShowWindow(probe.hwnd,SW_HIDE);
         KillTimer(probe.hwnd,1);
@@ -286,7 +297,7 @@ int check(bool full,DWORD hold) {
         return 1;
     }
     printf("PASS %s: pause %llu ms, held %llu ms, resume %llu ms, CPU %.3f ms, %llu cycles",
-           full?"fullscreen -> work area":"occluded -> uncovered",
+           full?"fullscreen -> work area":lower?"occluder lowered":"occluded -> uncovered",
            before.time-start,after.time-before.time,resume,double(after.ticks-before.ticks)/10000,
            after.cycles-before.cycles);
     if (initial) printf(", samples %zu -> %zu -> %zu\n",size_t(initial),size_t(during),size_t(samples()));
@@ -297,10 +308,11 @@ int check(bool full,DWORD hold) {
 
 int wmain(int argc,wchar_t** argv) {
     DWORD hold=2200;
-    bool cover=true,full=true,taskbar=false,start=false;
+    bool cover=true,full=true,taskbar=false,start=false,lower=false;
     for (int i=1;i<argc;i++) {
         if (!wcscmp(argv[i],L"--taskbar") && argc==2) taskbar=true;
         else if (!wcscmp(argv[i],L"--start") && argc==2) start=true;
+        else if (!wcscmp(argv[i],L"--lower")) {lower=true; full=false;}
         else if (!wcscmp(argv[i],L"--occlusion")) full=false;
         else if (!wcscmp(argv[i],L"--fullscreen")) cover=false;
         else if (!wcscmp(argv[i],L"--interactive")) {interactive=true;cover=false;}
@@ -326,7 +338,7 @@ int wmain(int argc,wchar_t** argv) {
     if (taskbar) result=checkTaskbar();
     else if (start) result=checkStart();
     else {
-        if (cover) result=check(false,hold);
+        if (cover) result=check(false,hold,lower);
         if (!result && full) result=check(true,300);
     }
     CloseHandle(process);

@@ -158,8 +158,7 @@ struct Values {
     int cpuLevel = -2, gpuLevel = -2; // Disabled. -1 means no reading yet.
     Values() = default;
     explicit Values(const Ui& ui) {
-        const Sample blank{};
-        auto& s = ui.samples.empty() ? blank : ui.samples.back();
+        const auto& s = ui.reading();
         unsigned mask = ui.config.mask;
         if (mask & Net) {
             rates[0] = formatRate(s.download,ui.config.bits);
@@ -236,7 +235,7 @@ void drawBar(Canvas& b,const Values& v,float width) {
             x+=slot;
         }
         if (diskDots) {
-            const auto sample = b.ui.samples.empty()?Sample{}:b.ui.samples.back();
+            const auto& sample = b.ui.reading();
             auto disk = [&](double n,float y,Ink ink) {
                 float amount = n>0 ? float(std::min(1.,std::log10(1.+n/1000.)/6.)) : 0;
                 b.dot(x+dots/2,y,(1.f+amount*2.5f)*dots/9,amount>0?ink:p.sub);
@@ -493,18 +492,19 @@ bool Surface::resize(int w,int h) {
     info.bmiHeader.biBitCount = 32;
     dc = CreateCompatibleDC(nullptr);
     bitmap = CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
-    if (!dc || !bitmap || !pixels) { clear(); return false; }
+    if (!dc || !bitmap || !pixels) { releaseBuffer(); return false; }
     previous = SelectObject(dc, bitmap);
+    if (!previous) { releaseBuffer(); return false; }
     width = w; height = h;
     return true;
 }
-void Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool force,
+bool Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool force,
                    int compactWidth,bool docked) {
     int w = panel?PanelWidth:compactWidth?compactWidth:ui.barWidth(), h = panel?ui.panelHeight():BarHeight;
-    if (!resize(int(std::ceil(w*scale)),int(std::ceil(h*scale)))) return;
+    if (!resize(int(std::ceil(w*scale)),int(std::ceil(h*scale)))) return false;
     if (!cache) cache = std::make_unique<Cache>();
     Values v = panel && ui.settings ? Values{} : Values(ui);
-    if (!panel && !force && cache->last==v) return;
+    if (!panel && !force && cache->last==v) return true;
     const bool transparent = !panel && docked && ui.config.theme==Theme::System;
     {
         Gdiplus::Bitmap buffer(width,height,width*4,PixelFormat32bppPARGB,static_cast<BYTE*>(pixels));
@@ -521,10 +521,12 @@ void Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool fo
         }
     }
     POINT dest{x,y};
-    if (present(window,&dest) && !panel) {
+    if (!present(window,&dest)) return false;
+    if (!panel) {
         cache->last = std::move(v);
         mirrorDirty = true;
     }
+    return true;
 }
 bool Surface::present(HWND window,POINT* dest) const {
     POINT src{};
@@ -539,6 +541,15 @@ void Surface::removeMirror() {
     mirror=nullptr;
     if (GetWindowThreadProcessId(old,nullptr)==GetCurrentThreadId()) DestroyWindow(old);
 }
+void Surface::hideMirror() {
+    // Repeated Windows key presses can raise the taskbar before a new
+    // child would be accepted. Reuse this hidden one during a short burst.
+    if (mirror && GetWindowThreadProcessId(mirror,nullptr)==GetCurrentThreadId() &&
+        IsWindowVisible(mirror)) {
+        ShowWindow(mirror,SW_HIDE);
+        mirrorDirty=true;
+    }
+}
 void Surface::showInTaskbar(HWND taskbar,POINT position) {
     if (!taskbar) {
         removeMirror();
@@ -546,7 +557,7 @@ void Surface::showInTaskbar(HWND taskbar,POINT position) {
     }
     if (mirror && (GetWindowThreadProcessId(mirror,nullptr)!=GetCurrentThreadId() ||
                    GetParent(mirror)!=taskbar)) removeMirror();
-    if (!dc || (mirror && !mirrorDirty) || rejectedParent==taskbar) return;
+    if ((mirror && !mirrorDirty) || rejectedParent==taskbar) return;
 
     // Start temporarily elevates the taskbar above desktop overlays. Keep the
     // original window and its input handling intact. Only share its rendered
@@ -564,12 +575,13 @@ void Surface::showInTaskbar(HWND taskbar,POINT position) {
             if (GetLastError()==ERROR_ACCESS_DENIED) rejectedParent=taskbar;
             return;
         }
+        mirrorDirty=true;
     }
+    // A foreground event can arrive before the first frame after a pause.
+    // Reserve the child then, but never expose an unpainted window.
+    if (!dc) return;
     if (!present(mirror,nullptr) || !SetWindowPos(mirror,HWND_TOP,bounds.left,bounds.top,width,height,
-                                                 SWP_NOACTIVATE|SWP_SHOWWINDOW)) {
-        removeMirror();
-        return;
-    }
+                                                 SWP_NOACTIVATE|SWP_SHOWWINDOW)) return;
     mirrorDirty=false;
 }
 } // namespace statbar

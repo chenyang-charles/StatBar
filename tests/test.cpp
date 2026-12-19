@@ -2,6 +2,7 @@
 #include "../src/metrics.h"
 #include "../src/placement.h"
 #include "../src/visibility.h"
+#include "placement_stability.h"
 #include <objbase.h>
 #include <wtsapi32.h>
 #include <cassert>
@@ -126,6 +127,7 @@ int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     sessionTransitions();
+    placementStability();
     formatting();
     settings();
     layout();

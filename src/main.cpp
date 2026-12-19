@@ -16,6 +16,7 @@ constexpr wchar_t PanelClass[] = L"StatBar.Panel.1";
 constexpr UINT TrayEvent = WM_APP+11, OpenSettings = WM_APP+12, ShowDetails = WM_APP+13;
 constexpr UINT Reposition = WM_APP+14;
 constexpr UINT_PTR SampleTimer = 51;
+constexpr UINT_PTR LayoutTimer = 56, RetryTimer = 57, MeasureTimer = 58;
 
 RECT workArea() {
     MONITORINFO mi{};
@@ -44,6 +45,9 @@ class App {
     Visibility visibility;
     View view = View::Visible;
     ULONG_PTR samples = 0;
+    ULONGLONG readingAt = 0;
+    UINT samplePeriod = 0, failures = 0;
+    bool repositionPending = false;
     bool warming = true;
     float dpi = 1, barScale = 1, panelScale = 1;
     int width = 0, height = 0, visibleW = 0, visibleH = 0, compact = 0;
@@ -59,16 +63,29 @@ class App {
         RECT work = workArea();
         POINT pt = bound({barPoint.x+visibleW-width,work.bottom-height-pixels(6,dpi)},
                          width,height,work);
-        expanded.draw(hint,pt.x,pt.y,barScale,ui,false,!IsWindowVisible(hint));
-        if (!IsWindowVisible(hint)) ShowWindow(hint,SW_SHOWNOACTIVATE);
+        if (expanded.draw(hint,pt.x,pt.y,barScale,ui,false,!IsWindowVisible(hint)) && !IsWindowVisible(hint))
+            ShowWindow(hint,SW_SHOWNOACTIVATE);
     }
     void scheduleSample(UINT milliseconds) {
-        SetCoalescableTimer(bar,SampleTimer,milliseconds,nullptr,50);
+        if (milliseconds!=samplePeriod && SetCoalescableTimer(bar,SampleTimer,milliseconds,nullptr,50))
+            samplePeriod=milliseconds;
+    }
+    void retryFrame() {
+        // Recover from a transient placement or compositor failure even if
+        // readings are unchanged and the normal refresh interval is 10 s.
+        constexpr UINT delays[]{80,250,750};
+        if (failures<ARRAYSIZE(delays)) SetTimer(bar,RetryTimer,delays[failures++],nullptr);
+    }
+    void reposition() {
+        if (!repositionPending) repositionPending=PostMessageW(bar,Reposition,0,0)!=FALSE;
     }
     void checkDockOrder(bool transition=false) {
         bool docked=view==View::Visible && ui.inTaskbar;
-        HWND taskbar=docked && !active() && !pressing && !inMenu ? visibility.restoreDockOrder() : nullptr;
-        strip.showInTaskbar(taskbar,barPoint);
+        HWND taskbar=docked && !active() && !pressing && !inMenu ?
+            visibility.restoreDockOrder(strip.hasMirror()) : nullptr;
+        if (docked && !taskbar && strip.hasMirror() && visibility.keepMenuWindow())
+            strip.hideMirror();
+        else strip.showInTaskbar(taskbar,barPoint);
         if (docked && transition) visibility.watchAnimation(!taskbar);
     }
     static void memoryPriority(ULONG value) {
@@ -80,14 +97,20 @@ class App {
     void refreshView(bool configure=false,bool sample=false) {
         bool dock=cfg.position==Position::Weather || cfg.position==Position::Auto;
         auto next=visibility.check(dock,cfg.hideFullscreen,active() || pressing || inMenu);
+        bool layout=visibility.takeLayout();
         if (next!=View::Visible) {
             if (view==View::Visible) {
                 KillTimer(bar,SampleTimer);
+                KillTimer(bar,LayoutTimer);
+                KillTimer(bar,RetryTimer);
+                KillTimer(bar,MeasureTimer);
+                samplePeriod=failures=0;
                 visibility.watchAnimation(false);
                 worker.configure(cfg,width,height,true);
                 SetPropW(bar,L"StatBar.Paused",reinterpret_cast<HANDLE>(1));
                 closeHint();
                 strip.clear();
+                if (!ui.samples.empty()) ui.preview=ui.samples.back();
                 ui.samples.clear();
                 memoryPriority(MEMORY_PRIORITY_VERY_LOW);
                 forcePaint=true;
@@ -100,7 +123,10 @@ class App {
                     SetCoalescableTimer(bar,Visibility::Watchdog,30000,nullptr,1000);
             }
             view=next;
-            if (view==View::ScreenOff && active()) closePanel();
+            if (view==View::ScreenOff) {
+                ui.preview={};
+                if (active()) closePanel();
+            }
             // A covered bar stays behind its occluder for accurate hit tests.
             if (view!=View::Covered && IsWindowVisible(bar)) ShowWindow(bar,SW_HIDE);
             return;
@@ -112,7 +138,13 @@ class App {
             RemovePropW(bar,L"StatBar.Paused");
             configure=true;
             warming=true;
+            if (!readingAt || GetTickCount64()-readingAt>cfg.seconds*1000ULL+1000)
+                ui.preview={};
+            checkDockOrder();
         }
+        // Remeasure once after the last geometry event, independently of
+        // counter sampling. During animation keep using cheap HWND checks.
+        if (layout && dock) SetTimer(bar,MeasureTimer,250,nullptr);
         if (configure) {
             worker.configure(cfg,width,height,false);
             scheduleSample(warming?1000:cfg.seconds*1000);
@@ -122,7 +154,7 @@ class App {
                 scheduleSample(cfg.seconds*1000);
             }
             worker.requestSample();
-        }
+        } else if (layout) worker.requestLayout();
     }
     void recalc() {
         closeHint();
@@ -132,7 +164,8 @@ class App {
         height = pixels(BarHeight,barScale);
         ui.dark = useDark(cfg.theme);
         auto ex = GetWindowLongPtrW(bar,GWL_EXSTYLE);
-        SetWindowLongPtrW(bar,GWL_EXSTYLE,cfg.passThrough?ex|WS_EX_TRANSPARENT:ex&~WS_EX_TRANSPARENT);
+        if (bool(ex&WS_EX_TRANSPARENT)!=cfg.passThrough)
+            SetWindowLongPtrW(bar,GWL_EXSTYLE,cfg.passThrough?ex|WS_EX_TRANSPARENT:ex&~WS_EX_TRANSPARENT);
         refreshView(true);
         forcePaint = true;
     }
@@ -140,17 +173,30 @@ class App {
         Frame frame;
         if (!worker.take(frame) || view!=View::Visible) return;
         auto place = frame.placement;
+        if (place.hide) {
+            // A delayed result may refer to an auto-hide animation that has
+            // already finished. Keep the last committed slot until rechecked.
+            refreshView();
+            if (view==View::Visible) retryFrame();
+            return;
+        }
+        if (place.retryMs) SetTimer(bar,LayoutTimer,place.retryMs,nullptr);
+        else KillTimer(bar,LayoutTimer);
         bool dockChanged = ui.inTaskbar!=place.inTaskbar;
         ui.inTaskbar = place.inTaskbar;
-        if (frame.discontinuity) ui.samples.clear();
+        if (frame.discontinuity) {
+            ui.samples.clear();
+            warming=true;
+            scheduleSample(1000);
+        }
         if (frame.sampled) {
             SetPropW(bar,L"StatBar.Samples",reinterpret_cast<HANDLE>(++samples));
-            if (ui.samples.size() == HistorySize) ui.samples.pop_front();
-            ui.samples.push_back(frame.sample);
-        }
-        if (place.hide && !active() && !pressing) {
-            refreshView();
-            return;
+            if (!frame.discontinuity) {
+                readingAt=GetTickCount64();
+                ui.preview={};
+                if (ui.samples.size() == HistorySize) ui.samples.pop_front();
+                ui.samples.push_back(frame.sample);
+            }
         }
         POINT point{place.x,place.y};
         float scale = barScale;
@@ -190,17 +236,23 @@ class App {
             barPoint = point;
             forcePaint = true;
         }
+        if (IsIconic(bar)) ShowWindow(bar,SW_SHOWNOACTIVATE);
         if (forcePaint || frame.sampled) {
-            strip.draw(bar,barPoint.x,barPoint.y,scale,ui,false,forcePaint,compact,ui.inTaskbar);
+            if (!strip.draw(bar,barPoint.x,barPoint.y,scale,ui,false,forcePaint,compact,ui.inTaskbar)) {
+                forcePaint=true;
+                retryFrame();
+                return;
+            }
             if (IsWindowVisible(hint)) showHint();
             forcePaint = false;
         }
+        if (failures) { KillTimer(bar,RetryTimer); failures=0; }
         if (!IsWindowVisible(bar)) ShowWindow(bar,SW_SHOWNOACTIVATE);
         checkDockOrder();
         if (active() && ((!ui.settings && frame.sampled) || dockChanged)) paintPanel();
     }
-    void paintPanel() {
-        flyout.draw(panel,panelPoint.x,panelPoint.y,panelScale,ui,true);
+    bool paintPanel() {
+        return flyout.draw(panel,panelPoint.x,panelPoint.y,panelScale,ui,true);
     }
     void adapterLabel() {
         ui.adapterName = cfg.tr(L"自动选择",L"Automatic");
@@ -229,7 +281,7 @@ class App {
             p.x = barPoint.x-w-gap;
         if (!IsWindowVisible(bar)) p = {work.right-w-gap,work.bottom-h-gap};
         panelPoint = bound(p,w,h,work);
-        paintPanel();
+        if (!paintPanel()) return;
         ShowWindow(panel,SW_SHOW);
         SetForegroundWindow(panel);
         SetFocus(panel);
@@ -361,8 +413,11 @@ class App {
             return;
         default: return;
         }
-        if (old.adapter!=cfg.adapter || old.mask!=cfg.mask || old.seconds!=cfg.seconds)
+        if (old.adapter!=cfg.adapter || old.mask!=cfg.mask || old.seconds!=cfg.seconds) {
             ui.samples.clear();
+            ui.preview={};
+            readingAt=0;
+        }
         save();
         recalc();
         if (active()) {
@@ -438,12 +493,18 @@ class App {
                 return 0;
             }
         } else if (hwnd==bar) {
-            if (msg==recreated) { addTray(); recalc(); return 0; }
+            if (msg==recreated) { addTray(); reposition(); return 0; }
             switch (msg) {
             case Updated: update(); return 0;
             case WM_TIMER:
                 if (wp==SampleTimer) refreshView(false,true);
-                else if (wp==Visibility::DockSettleTimer) {
+                else if (wp==LayoutTimer || wp==RetryTimer || wp==MeasureTimer) {
+                    KillTimer(bar,wp);
+                    if (view==View::Visible) worker.requestLayout(wp==MeasureTimer);
+                } else if (wp==Visibility::MenuExitTimer || wp==Visibility::MenuReleaseTimer) {
+                    KillTimer(bar,wp);
+                    checkDockOrder();
+                } else if (wp==Visibility::DockSettleTimer) {
                     visibility.watchAnimation(false);
                     checkDockOrder();
                 } else if (wp==Visibility::NotifyTimer || wp==Visibility::Watchdog) {
@@ -451,7 +512,13 @@ class App {
                     checkDockOrder();
                 }
                 return 0;
-            case TaskbarOrderChanged: checkDockOrder(wp!=0); return 0;
+            case TaskbarOrderChanged: {
+                bool transition=visibility.takeTransition() || wp!=0;
+                if (transition && view!=View::Visible && !visibility.desktopOff() && GetForegroundWindow())
+                    refreshView();
+                checkDockOrder(transition);
+                return 0;
+            }
             case VisibilityChanged: refreshView(); return 0;
             case WM_WTSSESSION_CHANGE:
                 visibility.session(wp);
@@ -470,11 +537,30 @@ class App {
                 return 0;
             case WM_DPICHANGED: case WM_DISPLAYCHANGE: case WM_SETTINGCHANGE:
             case WM_THEMECHANGED:
-                PostMessageW(bar,Reposition,0,0); return TRUE;
+                reposition(); return TRUE;
             case Reposition:
+                repositionPending=false;
                 recalc();
                 if (active()) showPanel(ui.settings);
                 return 0;
+            case WM_SIZE:
+                if (wp==SIZE_MINIMIZED && view==View::Visible) reposition();
+                break;
+            case WM_WINDOWPOSCHANGED: {
+                const auto& pos=*reinterpret_cast<const WINDOWPOS*>(lp);
+                visibility.positionChanged(pos);
+                // Windows can reposition a tool window during a monitor or
+                // desktop switch without changing our cached layout.
+                if (view==View::Visible && !pressing && visibleW &&
+                    ((pos.flags&SWP_HIDEWINDOW) ||
+                     (!(pos.flags&SWP_NOMOVE) && (pos.x!=barPoint.x || pos.y!=barPoint.y)) ||
+                     (!(pos.flags&SWP_NOSIZE) && (pos.cx!=visibleW || pos.cy!=visibleH))))
+                    reposition();
+                break;
+            }
+            case WM_SHOWWINDOW:
+                if (!wp && view==View::Visible) reposition();
+                break;
             case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
             case WM_LBUTTONDOWN:
                 closeHint();
@@ -493,10 +579,16 @@ class App {
             case WM_MOUSEHOVER: showHint(); return 0;
             case WM_MOUSELEAVE: closeHint(); return 0;
             case WM_LBUTTONUP: if (pressing) finishDrag(); return 0;
-            case WM_CAPTURECHANGED: pressing = dragging = false; return 0;
+            case WM_CAPTURECHANGED:
+                if (dragging) reposition();
+                pressing = dragging = false;
+                return 0;
             case WM_RBUTTONUP: popup(); return 0;
             case WM_DESTROY:
                 KillTimer(bar,SampleTimer);
+                KillTimer(bar,LayoutTimer);
+                KillTimer(bar,RetryTimer);
+                KillTimer(bar,MeasureTimer);
                 visibility.detach();
                 RemovePropW(bar,L"StatBar.Paused");
                 RemovePropW(bar,L"StatBar.Samples");

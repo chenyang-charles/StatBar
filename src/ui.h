@@ -19,6 +19,10 @@ struct Hit { Action action; RECT box; };
 struct Ui {
     Config config;
     std::deque<Sample> samples;
+    // Short interruptions can reuse the last reading while counters warm up.
+    // Keep it separate from the history on the other side of a pause.
+    Sample preview;
+    const Sample& reading() const {return samples.empty() ? preview : samples.back();}
     std::vector<Hit> hits;
     bool dark = false, settings = false, startup = false, inTaskbar = false;
     std::wstring adapterName;
@@ -39,8 +43,10 @@ public:
     Surface& operator=(const Surface&) = delete;
     ~Surface();
     void clear();
+    bool hasMirror() const {return mirror!=nullptr;}
+    void hideMirror();
     void showInTaskbar(HWND taskbar, POINT position);
-    void draw(HWND window, int x, int y, float scale, Ui& ui, bool panel, bool force = false,
+    bool draw(HWND window, int x, int y, float scale, Ui& ui, bool panel, bool force = false,
               int compactWidth = 0, bool docked = false);
 private:
     HDC dc = nullptr;

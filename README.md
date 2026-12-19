@@ -55,7 +55,9 @@ The pies fill clockwise from the top. A dash means the counter is warming up or 
 - **Match your desktop.** Select System, Light or Dark and one of three sizes. Available taskbar space can limit the final size.
 - **Keep the mouse free.** Enable click-through to interact with the window underneath. Open the tray menu or run StatBar again to reach Settings. Start with Windows is opt-in.
 
-StatBar paints a transparent window over a free taskbar area. While Start is open, StatBar temporarily displays the same readings in a click-through child window on the taskbar. It does not inject code into Explorer or reserve space. Taskbar changes can take a few seconds to settle. Use **Float** if your shell layout or Windows build does not expose a usable gap.
+StatBar paints a transparent window over a free taskbar area. While Start is open, a click-through child window shows the same readings on the taskbar. After the closing animation the child stays hidden briefly so the next press of the Windows key can reuse it. StatBar does not inject code into Explorer or reserve space.
+
+StatBar shrinks to avoid new buttons and waits for a larger gap to settle before expanding. It can keep a previously confirmed position for up to 900 ms while Explorer is unavailable. If no usable gap remains, the strip floats above the taskbar. Use **Float** to keep it there.
 
 ## What runs in the background?
 
@@ -63,7 +65,7 @@ StatBar is a native C++17 application using Win32 and GDI+. It reads system coun
 
 By default a full-screen game, browser or video on the primary display hides the bar and stops sampling. A maximized window with the taskbar still visible keeps the readings live. Full coverage, a hidden taskbar while docked, a locked or disconnected session, sleep and display-off also pause collection.
 
-While paused, the worker sleeps and releases counter and drawing resources. Window notifications trigger a refresh. A 30-second visibility check backs up missed notifications during full screen or occlusion. Locking the session or turning off the display stops periodic checks. On resume, the app starts a fresh baseline to avoid spikes.
+While paused, the worker sleeps and releases counter and drawing resources. Window notifications trigger a refresh. A 30-second visibility check backs up missed notifications during full screen or occlusion. Locking the session or turning off the display stops periodic checks. After a brief interruption the strip can show the last reading for about a second while counters warm up. Charts start a new history on resume.
 
 ## Configuration and shortcuts
 
@@ -92,7 +94,7 @@ Use Visual Studio 2022 with Desktop development with C++ and a Windows SDK. In a
 
 The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility` and run `.\build\visibility.exe --occlusion` or `.\build\visibility.exe --interactive`. The latter waits for you to activate the test window, then simulates a browser entering and exiting full screen.
 
-With the strip docked, run `.\build\visibility.exe --taskbar` to test taskbar stacking. The test minimizes and restores its own window and simulates the taskbar covering StatBar twice per transition. It checks that the strip returns above the taskbar without pausing or waiting for a sample.
+With the strip docked, run `.\build\visibility.exe --taskbar` to test taskbar stacking. The test minimizes and restores its own window, then checks recovery at the start of each transition, during the animation and 750 ms later. Use `.\build\visibility.exe --lower` to verify that monitoring resumes when a covering window moves behind the strip without changing its position.
 
 To check Start on Windows 11, run `.\build\visibility.exe --start`, press the Windows key, wait two seconds and dismiss Start. The test checks that the temporary display matches the strip while the taskbar is in front, then disappears without pausing monitoring. The test sends no keystrokes.
 

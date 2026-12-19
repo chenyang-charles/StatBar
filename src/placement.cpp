@@ -12,17 +12,87 @@
 #pragma comment(lib, "oleaut32.lib")
 
 namespace statbar {
+namespace placement {
+bool Geometry::operator==(const Geometry& other) const {
+    return taskbar==other.taskbar && bridge==other.bridge && dpi==other.dpi &&
+           preferWeather==other.preferWeather &&
+           EqualRect(&monitor,&other.monitor) && EqualRect(&bar,&other.bar) &&
+           EqualRect(&tray,&other.tray) && EqualRect(&apps,&other.apps);
+}
+
+unsigned Cache::retryMs(ULONGLONG now) const {
+    if (!retryUntil || next>retryUntil) return 0;
+    return next>now ? unsigned(next-now) : 1;
+}
+
+void Cache::update(const Geometry& layout, const Gaps& gaps, ULONGLONG now) {
+    const bool same = geometry==layout;
+    const bool newHost = layout.taskbar && layout.taskbar!=geometry.taskbar;
+    const bool sameScreen = geometry.dpi==layout.dpi && EqualRect(&geometry.monitor,&layout.monitor) &&
+                            geometry.preferWeather==layout.preferWeather;
+    if (!gaps.measured) {
+        // A failed UIA transaction says nothing about the available space.
+        // Bridge it only on unchanged geometry or while Explorer is absent.
+        if (!retryUntil || newHost) retryUntil = now+900;
+        const bool retry = now<retryUntil;
+        if (!retry || gaps.blocked || (!same && (layout.taskbar || !sameScreen))) slot = {};
+        missing = true;
+        next = retry ? std::min(retryUntil,now+300) : now+5000;
+    } else {
+        const int padding = MulDiv(2,layout.dpi,96), minimum = MulDiv(32,layout.dpi,96);
+        auto usable = [&](RECT gap) {
+            RECT r{};
+            if (!IntersectRect(&r,&gap,&layout.bar)) return RECT{};
+            r.left += padding;
+            r.right = std::min(r.right,layout.tray.left)-padding;
+            return r.right-r.left>=minimum ? r : RECT{};
+        };
+        RECT left = usable(gaps.left), right = usable(gaps.right);
+        bool useLeft = layout.preferWeather && !IsRectEmpty(&left);
+        RECT target = useLeft ? left : right;
+        // Shrink immediately if an icon moves into the strip. Wait for the
+        // animation to settle before expanding, changing sides or re-docking.
+        if (!same || missing || !EqualRect(&target,&proposed)) {
+            proposed = target;
+            settleAfter = now+400;
+            if (!retryUntil || newHost || (missing && now>=retryUntil+1000)) retryUntil = now+900;
+            else if (missing && IsRectEmpty(&slot) && !IsRectEmpty(&target) && now>=retryUntil)
+                retryUntil = settleAfter;
+        }
+        const bool settling = now<settleAfter;
+        if (settling && sameScreen) {
+            RECT safe{};
+            if (IsRectEmpty(&slot)) target = {};
+            else if (IntersectRect(&safe,&slot,weather?&left:&right) && safe.right-safe.left>=minimum) {
+                target = safe;
+                useLeft = weather;
+            }
+        }
+        slot = target;
+        weather = useLeft;
+        missing = false;
+        // Repeated geometry changes can defer expansion but must never
+        // extend the burst of extra UIA queries indefinitely.
+        if (!settling) retryUntil = 0;
+        const bool stable = !settling && !IsRectEmpty(&slot) && !IsRectEmpty(&layout.apps);
+        next = settling && now<retryUntil ? std::min(settleAfter,retryUntil)
+                                         : now + (stable ? 120000 : 5000);
+    }
+    geometry = layout;
+}
+} // namespace placement
+
 namespace {
 using Microsoft::WRL::ComPtr;
-
-
+thread_local placement::Cache cache{};
 
 // Windows 11's legacy task-list HWND can end hundreds of pixels before the
 // actual last icon. Fetch the visible XAML button bounds in one UIA request.
-bool measureGaps(HWND taskbar, RECT& right, RECT& left) {
-    // Restrict enumeration to the XAML subtree when available.
-    HWND bridge = FindWindowExW(taskbar, nullptr,
-                               L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
+bool measureGaps(const placement::Geometry& layout, const RECT& previous, placement::Gaps& gaps) {
+    auto& left = gaps.left;
+    auto& right = gaps.right;
+    right = layout.bar;
+    right.right = layout.tray.left;
     ComPtr<IUIAutomation2> uia;
     if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr,
                                 CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))))
@@ -37,7 +107,7 @@ bool measureGaps(HWND taskbar, RECT& right, RECT& left) {
     VARIANT type{};
     type.vt = VT_I4;
     type.lVal = UIA_ButtonControlTypeId;
-    if (FAILED(uia->ElementFromHandle(bridge ? bridge : taskbar, &root)) || !root ||
+    if (FAILED(uia->ElementFromHandle(layout.bridge ? layout.bridge : layout.taskbar, &root)) || !root ||
         FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, type, &condition)) ||
         FAILED(uia->CreateCacheRequest(&request)) ||
         FAILED(request->put_AutomationElementMode(AutomationElementMode_None)) ||
@@ -63,6 +133,9 @@ bool measureGaps(HWND taskbar, RECT& right, RECT& left) {
         RECT bounds{};
         if (FAILED(button->get_CachedBoundingRectangle(&bounds)) ||
             IsRectEmpty(&bounds)) return false;
+        RECT overlap{};
+        if (!IntersectRect(&overlap,&layout.bar,&bounds)) continue;
+        if (IntersectRect(&overlap,&previous,&bounds)) gaps.blocked = true;
         BSTR name = nullptr;
         if (FAILED(button->get_CachedClassName(&name)) || !name) return false;
         if (!wcsncmp(name, L"SystemTray.", 11)) {
@@ -92,49 +165,26 @@ bool measureGaps(HWND taskbar, RECT& right, RECT& left) {
             cursor = std::max(cursor,r.right);
         }
     }
+    left.right = std::min(left.right,right.right);
     right.left = cursor;
     return true;
 }
 
-bool taskbarSlot(HWND taskbar, const RECT& bar, UINT dpi, RECT& slot, bool& weatherSide) {
-    RECT tray{}, apps{};
-    HWND notify = FindWindowExW(taskbar, nullptr, L"TrayNotifyWnd", nullptr);
-    HWND rebar = FindWindowExW(taskbar, nullptr, L"ReBarWindow32", nullptr);
-    if (!notify || !IsWindowVisible(notify) || !GetWindowRect(notify, &tray) ||
-        tray.left <= bar.left || tray.left >= bar.right) return false;
-
-    const int padding = MulDiv(2, dpi, 96);
-    const int minimum = MulDiv(32, dpi, 96);
-    const bool trackApps = rebar && GetWindowRect(rebar, &apps) && !IsRectEmpty(&apps);
-
-    // Poll just the inexpensive HWND geometry on each tick. Remeasure the
-    // XAML buttons when Explorer relayouts, plus a periodic consistency check.
-    struct Check {
-        HWND taskbar;
-        RECT bar, tray, apps, gap, left;
-        ULONGLONG expires;
-    };
-    static thread_local Check last{};
-    const ULONGLONG now = GetTickCount64();
-    const bool changed = taskbar != last.taskbar || !EqualRect(&bar, &last.bar) ||
-                         !EqualRect(&tray, &last.tray) || !EqualRect(&apps, &last.apps);
-    if (now >= last.expires || changed) {
-        RECT gap{bar.left, bar.top, tray.left, bar.bottom};
-        RECT left{};
-        bool measured = measureGaps(taskbar, gap, left);
-        if (!measured) gap = left = {};
-        // Explorer animates the buttons after shifting the legacy HWNDs.
-        // Verify once after they settle, then keep the cheap geometry checks.
-        const auto lifetime = changed ? 900 : measured && trackApps ? 120000 : 5000;
-        last = {taskbar, bar, tray, apps, gap, left, now + lifetime};
-    }
-    weatherSide &= last.left.right - last.left.left >= minimum + padding*2;
-    slot = weatherSide ? last.left : last.gap;
-    slot.left += padding;
-    slot.right -= padding;
-    return slot.right - slot.left >= minimum;
+placement::Geometry geometry(HWND taskbar, const RECT& monitor, const RECT& bar, UINT dpi, bool weather) {
+    placement::Geometry layout{taskbar,monitor,bar,{},{},dpi,weather};
+    if (!taskbar || IsRectEmpty(&bar)) return layout;
+    HWND notify = FindWindowExW(taskbar,nullptr,L"TrayNotifyWnd",nullptr);
+    HWND rebar = FindWindowExW(taskbar,nullptr,L"ReBarWindow32",nullptr);
+    layout.bridge = FindWindowExW(taskbar,nullptr,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr);
+    if (notify && IsWindowVisible(notify)) GetWindowRect(notify,&layout.tray);
+    if (rebar) GetWindowRect(rebar,&layout.apps);
+    return layout;
 }
 } // namespace
+
+void invalidatePlacement() {
+    cache.next = 0;
+}
 
 PlacementResult findPlacement(int width, int height, bool preferTaskbar, bool weatherSide) {
     MONITORINFO screen{};
@@ -147,26 +197,51 @@ PlacementResult findPlacement(int width, int height, bool preferTaskbar, bool we
     auto work = screen.rcWork;
     const UINT dpi = GetDpiForSystem();
     const int margin = MulDiv(10, dpi, 96);
-    bool hide = false;
     RECT bar{};
-    if (taskbar && IsWindowVisible(taskbar) && GetWindowRect(taskbar, &bar) &&
-        bar.left == monitor.left && bar.right == monitor.right &&
-        bar.top > monitor.top + (monitor.bottom - monitor.top) / 2) {
-        // During auto-hide the work area may still extend under the taskbar.
-        work.bottom = std::min(work.bottom, bar.top);
-        if (preferTaskbar && bar.bottom > monitor.bottom) hide = true;
-        RECT slot;
-        if (preferTaskbar && !hide && bar.bottom == monitor.bottom &&
-            taskbarSlot(taskbar, bar, dpi, slot, weatherSide)) {
-            const int availableWidth = slot.right - slot.left;
-            const int availableHeight = slot.bottom - slot.top;
-            return {weatherSide ? slot.left : slot.right - std::min(width, availableWidth),
-                    slot.top + (availableHeight - std::min(height, availableHeight)) / 2,
-                    true, false, availableWidth, availableHeight, weatherSide};
-        }
+    if (taskbar) GetWindowRect(taskbar,&bar);
+    const auto state = taskbarState(monitor,bar,taskbar && IsWindowVisible(taskbar));
+    if (state==TaskbarState::Docked) work.bottom = std::min(work.bottom,bar.top);
+    PlacementResult result{std::max(work.left, work.right-width-margin),
+                           std::max(work.top, work.bottom-height-margin),false,
+                           preferTaskbar && state==TaskbarState::Hidden};
+    if (!preferTaskbar || result.hide) {
+        cache = {};
+        return result;
     }
-    return {std::max(work.left, work.right - width - margin),
-            std::max(work.top, work.bottom - height - margin), false, hide};
+
+    RECT bounds{};
+    if (state==TaskbarState::Docked) IntersectRect(&bounds,&bar,&monitor);
+    const auto layout = geometry(taskbar,monitor,bounds,dpi,weatherSide);
+    // Cheap HWND checks on each tick. Only ask UIA when the shell relayouts,
+    // a short verification is due, or the periodic consistency check expires.
+    if (!(cache.geometry==layout) || GetTickCount64()>=cache.next) {
+        placement::Gaps gaps;
+        if (bounds.bottom-bounds.top>=MulDiv(20,dpi,96) &&
+            layout.tray.left>bounds.left && layout.tray.left<bounds.right && !IsRectEmpty(&layout.tray)) {
+            gaps.measured = measureGaps(layout,cache.slot,gaps);
+            // A slow UIA call can straddle an Explorer restart or resize.
+            RECT current{};
+            if (!IsWindowVisible(taskbar) || !GetWindowRect(taskbar,&current) || !EqualRect(&current,&bar) ||
+                !(geometry(taskbar,monitor,bounds,dpi,weatherSide)==layout)) {
+                // This result belongs to a layout that no longer exists.
+                // Discard the whole observation, not the last confirmed slot.
+                // The UI rechecks visibility and schedules a bounded retry.
+                invalidatePlacement();
+                return {0,0,false,true};
+            }
+        } else {
+            gaps.blocked = taskbar!=nullptr;
+        }
+        cache.update(layout,gaps,GetTickCount64());
+    }
+    result.retryMs = cache.retryMs(GetTickCount64());
+    const auto& slot = cache.slot;
+    if (!IsRectEmpty(&slot)) {
+        const int w = slot.right-slot.left, h = slot.bottom-slot.top;
+        return {cache.weather ? slot.left : slot.right-std::min(width,w),
+                slot.top+(h-std::min(height,h))/2, true,false,w,h,cache.weather,result.retryMs};
+    }
+    return result;
 }
 
 } // namespace statbar
