@@ -20,7 +20,7 @@
 
 ## Is the download still moving?
 
-A game update can stop downloading while it unpacks files. Watch **↓** and **W** together to see whether the network has gone quiet while the disk is still writing. Click the strip for the last 60 samples. Go full screen and StatBar pauses automatically.
+A game update can stop downloading while it unpacks files. Watch **↓** and **W** together to see whether the network has gone quiet while the disk is still writing. Click the strip for the last 60 samples. Keep the readings visible during a full-screen video or turn on automatic hiding in Settings.
 
 <p align="center">
   <img src="docs/images/overview-en.png" width="43%" alt="Light theme with four charts and the current readings">
@@ -71,7 +71,7 @@ On a PC without a CPU-labelled zone or a running sensor app, the CPU temperature
 - **Match your desktop.** Select System, Light or Dark and one of three sizes. Available taskbar space can limit the final size.
 - **Keep the mouse free.** Enable click-through to interact with the window underneath. Open the tray menu or run StatBar again to reach Settings. Start with Windows is opt-in.
 
-StatBar paints a transparent window over a free taskbar area. While Start is open, a click-through child window shows the same readings on the taskbar. After the closing animation the child stays hidden briefly so the next press of the Windows key can reuse it. StatBar does not inject code into Explorer or reserve space.
+StatBar paints a transparent window over a free taskbar area. When Start raises the taskbar, a click-through copy shows the same readings. A second click on Start can leave the taskbar in front even after the menu closes. The copy keeps updating from the same image until the main strip is back in front. StatBar does not inject code into Explorer or reserve space.
 
 StatBar shrinks to avoid new buttons and waits for a larger gap to settle before expanding. It can keep a previously confirmed position for up to 900 ms while Explorer is unavailable. If no usable gap remains, the strip floats above the taskbar. Use **Float** to keep it there.
 
@@ -79,9 +79,11 @@ StatBar shrinks to avoid new buttons and waits for a larger gap to settle before
 
 StatBar is a native C++17 application using Win32 and GDI+. It reads system counters locally, keeps at most 60 samples in RAM and draws charts only while the overview is open. There is no account, telemetry or background service.
 
-The transparent taskbar strip reuses unchanged columns during regular updates. GPU sampling skips sorting when Windows returns counters in order. After 16 consecutive small snapshots, StatBar releases excess buffer space left over from peak GPU activity.
+The sampling thread uses below-normal priority and requests EcoQoS. The transparent taskbar strip reuses unchanged columns. At full width, changes to the speed numbers alone leave the arrows, R/W labels and units in place. GPU sampling skips sorting when Windows returns counters in order. After 16 consecutive small snapshots, StatBar releases excess buffer space left over from peak GPU activity.
 
-By default a full-screen game, browser or video on the primary display hides the bar and stops sampling. A maximized window with the taskbar still visible keeps the readings live. Full coverage, a hidden taskbar while docked, a locked or disconnected session, sleep and display-off also pause collection.
+**Full-screen readings are on by default** for new installations and after a reset. If the taskbar moves off screen during full screen, a docked strip can float in the bottom-right corner until it returns. Enable **Settings → Hide and pause in full screen** to hide the strip and stop sampling when the primary display goes full screen. Upgrades keep your saved choice.
+
+Exclusive full-screen games and windows above StatBar can still obscure it. StatBar pauses when fully covered, when the taskbar auto-hides outside full screen while docked, when the session locks or disconnects, during sleep and when the display turns off.
 
 While paused, the worker sleeps and releases counter and drawing resources. Window notifications trigger a refresh. A 30-second visibility check backs up missed notifications during full screen or occlusion. Locking the session or turning off the display stops periodic checks. After a brief interruption the strip can show the last reading for about a second while counters warm up. Charts start a new history on resume.
 
@@ -98,7 +100,8 @@ Settings are saved immediately in `%LOCALAPPDATA%\StatBar\settings.ini`. Quit fi
 | `Position` | 0 floating corner, 1 tray, 2 custom, 3 weather |
 | `X`, `Y` | Logical pixels from the top-left of the primary work area for a custom position |
 | `Adapter` | Empty for automatic, or a GUID saved by the adapter picker |
-| `Bits`, `PassThrough`, `HideFullscreen`, `English` | 1 enables each option. Set English to 0 for Simplified Chinese. |
+| `HideFullscreen` | 0 keeps readings visible by default, 1 hides and pauses in full screen. |
+| `Bits`, `PassThrough`, `English` | 1 enables each option. Set English to 0 for Simplified Chinese. |
 
 Run `StatBar.exe --details`, `--settings` or `--quit`. In the panel, use Tab to move between controls, Enter or Space to select and Esc to close. To uninstall, disable startup, quit from the tray and remove the executable and the settings folder.
 
@@ -111,11 +114,11 @@ Use Visual Studio 2022 with Desktop development with C++ and a Windows SDK. In a
 .\build.cmd test
 ```
 
-The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility` and run `.\build\visibility.exe --occlusion` or `.\build\visibility.exe --interactive`. The latter waits for you to activate the test window, then simulates a browser entering and exiting full screen.
+The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility`. Use `.\build\visibility.exe --always` to check continuous full-screen sampling with the default settings, or `--occlusion` to check pausing under a covering window. To test automatic hiding, enable **Hide and pause in full screen**, run `--interactive` and activate the test window. It simulates a browser entering and exiting full screen.
 
 With the strip docked, run `.\build\visibility.exe --taskbar` to test taskbar stacking. The test minimizes and restores its own window, then checks recovery at the start of each transition, during the animation and 750 ms later. Use `.\build\visibility.exe --lower` to verify that monitoring resumes when a covering window moves behind the strip without changing its position.
 
-To check Start on Windows 11, run `.\build\visibility.exe --start`, press the Windows key, wait two seconds and dismiss Start. The test checks that the temporary display matches the strip while the taskbar is in front, then disappears without pausing monitoring. The test sends no keystrokes.
+To check Start on Windows 11, run `.\build\visibility.exe --start`, click Start, wait two seconds and click it again. Repeat with the Windows key. The test checks for a matching copy while the taskbar is in front and a smooth return to the main strip once Windows lowers it. The test sends no keystrokes.
 
 [Report a bug or suggest an improvement](https://github.com/chenyang-charles/StatBar/issues). For layout issues, include your Windows build, display scaling, taskbar alignment and a cropped screenshot with personal details removed. Pull requests are welcome. See the [MIT license](LICENSE).
 

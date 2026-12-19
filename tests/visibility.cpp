@@ -1,7 +1,9 @@
-// Integration test against a running StatBar with fullscreen hiding enabled.
+// Integration test against a running StatBar. Enable fullscreen hiding
+// for the pause/resume tests only.
 // From an x64 VS developer prompt, in the project root:
 // cl /std:c++17 /EHsc /O2 /W4 /Fobuild\visibility.obj /Febuild\visibility.exe tests\visibility.cpp user32.lib
-// visibility.exe [--occlusion | --lower | --fullscreen | --interactive | --taskbar | --start] [--hold-ms 2200]
+// visibility.exe [--occlusion | --lower | --fullscreen | --always | --interactive | --taskbar | --start] [--hold-ms 2200]
+// --always expects default full-screen behavior and waits for a fresh reading.
 // --lower uncovers the strip by changing only the covering window's Z-order.
 // --start observes one manual open/close of Start. It sends no keystrokes.
 // --taskbar exercises minimize/restore with a docked strip and a visible taskbar.
@@ -111,18 +113,18 @@ int checkStart() {
         puts("Unavailable: dock StatBar on a visible taskbar first.");
         return 2;
     }
-    puts("Press the Windows key, leave Start open for two seconds, then dismiss it.");
+    puts("Open Start with its button or the Windows key. Wait two seconds and repeat to close.");
     fflush(stdout);
     auto begin=GetTickCount64();
     ULONGLONG opened=0,closed=0;
-    bool sawCover=false;
+    bool sawCover=false, sawReturn=false;
     const bool through=(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
     while (GetTickCount64()-begin<45000) {
         Sleep(15);
         auto now=GetTickCount64();
         wchar_t cls[64]{};
         GetClassNameW(GetForegroundWindow(),cls,ARRAYSIZE(cls));
-        if (!wcscmp(cls,L"Windows.UI.Core.CoreWindow")) {
+        if (!wcscmp(cls,L"Windows.UI.Core.CoreWindow") || !wcscmp(cls,L"XamlExplorerHostIslandWindow")) {
             if (!opened) opened=now;
             closed=0;
         } else if (!opened) continue;
@@ -140,25 +142,33 @@ int checkStart() {
         DWORD pid{};
         GetWindowThreadProcessId(child,&pid);
         bool own=pid==GetProcessId(process);
-        if (!closed && now-opened>=150 && hit==taskbar) {
-            RECT copy{};
-            if (!own || !IsWindowVisible(child) || !GetWindowRect(child,&copy) || !EqualRect(&r,&copy) ||
-                !(GetWindowLongPtrW(child,GWL_EXSTYLE)&WS_EX_TRANSPARENT)) {
+        RECT copy{};
+        bool matching=own && IsWindowVisible(child) && GetWindowRect(child,&copy) &&
+                      EqualRect(&r,&copy) && (GetWindowLongPtrW(child,GWL_EXSTYLE)&WS_EX_TRANSPARENT);
+        if (now-opened>=150 && hit==taskbar && (!closed || !through)) {
+            if (!matching) {
                 puts("FAIL: the taskbar covered the strip without a matching display.");
                 return 1;
             }
-            sawCover=true;
+            if (!closed) sawCover=true;
         }
-        if (closed && now-closed>=400) {
+        // Check the handoff itself, not just the settled state afterwards.
+        if (closed && matching && (through ? aboveTaskbar(taskbar) : hit==bar)) sawReturn=true;
+        const bool elevated=closed && !through && hit==taskbar && matching && now-closed>=2300;
+        if (closed && now-closed>=400 && (!own || elevated || now-closed>=4000)) {
             if (!sawCover || closed-opened<1000) {
                 puts("Unavailable: no sustained Start transition observed.");
                 return 2;
             }
-            if (own || !(through ? aboveTaskbar(taskbar) : hit==bar)) {
+            if (elevated) {
+                printf("PASS Start: %llu ms, matching copy still visible on elevated taskbar, no pause.\n",closed-opened);
+                return 0;
+            }
+            if (!sawReturn || own || !(through ? aboveTaskbar(taskbar) : hit==bar)) {
                 puts("FAIL: normal taskbar display was not restored.");
                 return 1;
             }
-            printf("PASS Start: %llu ms, display matched, no pause, temporary display removed.\n",closed-opened);
+            printf("PASS Start: %llu ms, matching copy through handoff, no pause, primary restored.\n",closed-opened);
             return 0;
         }
     }
@@ -230,7 +240,7 @@ int checkTaskbar() {
     return result;
 }
 
-int check(bool full,DWORD hold,bool lower=false) {
+int check(bool full,DWORD hold,bool lower=false,bool always=false) {
     RECT r{};
     MONITORINFO screen{};
     screen.cbSize=sizeof(screen);
@@ -245,7 +255,7 @@ int check(bool full,DWORD hold,bool lower=false) {
     }
     Probe probe;
     ULONGLONG start=GetTickCount64();
-    if (!probe.show(full?screen.rcMonitor:r,full,full?4000:hold+12500)) {
+    if (!probe.show(full?screen.rcMonitor:r,full,always?13000:full?4000:hold+12500)) {
         printf("Probe setup failed: %lu\n",GetLastError());
         return 2;
     }
@@ -253,6 +263,20 @@ int check(bool full,DWORD hold,bool lower=false) {
     if (full && !probe.wait(300,[&]{return GetForegroundWindow()==probe.hwnd;})) {
         puts("Unavailable: Windows did not grant foreground to the fullscreen probe.");
         return 2;
+    }
+    if (always) {
+        const auto initial=samples();
+        bool lostFocus=false,stopped=false;
+        const auto begin=GetTickCount64();
+        bool done=probe.wait(12000,[&]{
+            lostFocus=GetForegroundWindow()!=probe.hwnd;
+            stopped=!running();
+            return lostFocus || stopped || (GetTickCount64()-begin>=1000 && samples()!=initial);
+        });
+        if (lostFocus) { puts("Unavailable: foreground changed during the test."); return 2; }
+        if (!done || stopped) { puts("FAIL: no continuous full-screen readings."); return 1; }
+        printf("PASS full screen: visible, samples %zu -> %zu.\n",size_t(initial),size_t(samples()));
+        return 0;
     }
     auto dormant=[&]{return paused() && (!full || !IsWindowVisible(bar));};
     // A non-activating cover may be detected at the next sample (up to 10 s).
@@ -308,10 +332,11 @@ int check(bool full,DWORD hold,bool lower=false) {
 
 int wmain(int argc,wchar_t** argv) {
     DWORD hold=2200;
-    bool cover=true,full=true,taskbar=false,start=false,lower=false;
+    bool cover=true,full=true,taskbar=false,start=false,lower=false,always=false;
     for (int i=1;i<argc;i++) {
         if (!wcscmp(argv[i],L"--taskbar") && argc==2) taskbar=true;
         else if (!wcscmp(argv[i],L"--start") && argc==2) start=true;
+        else if (!wcscmp(argv[i],L"--always") && argc==2) {always=true; cover=false;}
         else if (!wcscmp(argv[i],L"--lower")) {lower=true; full=false;}
         else if (!wcscmp(argv[i],L"--occlusion")) full=false;
         else if (!wcscmp(argv[i],L"--fullscreen")) cover=false;
@@ -339,7 +364,7 @@ int wmain(int argc,wchar_t** argv) {
     else if (start) result=checkStart();
     else {
         if (cover) result=check(false,hold,lower);
-        if (!result && full) result=check(true,300);
+        if (!result && full) result=check(true,300,false,always);
     }
     CloseHandle(process);
     return result;

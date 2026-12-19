@@ -42,7 +42,7 @@ Config Config::load(const std::wstring& path) {
     c.y = std::clamp(get(L"Y", 0), 0, 65535);
     c.bits = get(L"Bits", 0) == 1;
     c.passThrough = get(L"PassThrough", 0) == 1;
-    c.hideFullscreen = get(L"HideFullscreen", 1) != 0;
+    c.hideFullscreen = get(L"HideFullscreen", c.hideFullscreen) != 0;
     // Earlier builds only had Chinese UI. Keep that choice on upgrade.
     c.english = get(L"English",get(L"Metrics",0) ? 0 : int(c.english))!=0;
     wchar_t id[128]{};

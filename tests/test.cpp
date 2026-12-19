@@ -14,6 +14,60 @@
 using namespace statbar;
 void renderTests();
 namespace {
+void startClosing() {
+    MenuClose close;
+    assert(!close.check(990,true,false).retryMs);
+    close.begin(1000);
+    // Foreground has changed, but Explorer still wins the hit test.
+    assert(close.check(1080,false,false).retryMs);
+    auto delayed=close.check(1141,false,false);
+    assert(delayed.retryMs && delayed.raise && !delayed.present);
+    assert(!close.check(1142,false,false).raise);
+    assert(close.check(1320,false,false).retryMs);
+    auto returning=close.check(1350,true,false);
+    assert(returning.retryMs && returning.present && !returning.raise);
+    assert(close.check(1366,true,false).retryMs);
+    // One apparent recovery followed by a late raise must reset confirmation.
+    assert(close.check(1370,false,false).retryMs);
+    assert(close.check(1385,true,false).present);
+    assert(close.check(1400,true,false).retryMs);
+    assert(!close.check(1420,true,false).show);
+    assert(!close.check(1422,true,false).present && close.retain(1422));
+    assert(!close.retain(2921) && !close.check(2921,true,false).show);
+    // A last hit test at cleanup still wins over an expired deadline.
+    assert(close.check(2921,false,false).show && close.retain(2921));
+    // Rapid reopen and another close with a stale timer in the queue.
+    close.begin(3000);
+    assert(close.check(3140,true,false).present);
+    close={};
+    assert(!close.retain(3150));
+    close.begin(3160);
+    assert(close.check(3172,true,false).retryMs);
+    assert(close.check(3300,true,false).present);
+    assert(!close.check(3340,true,false).show);
+    close.begin(4000);
+    assert(close.check(4150,true,true).retryMs && !close.check(4200,true,true).present);
+    assert(close.check(4260,true,true).present);
+    assert(!close.check(4300,true,true).show);
+    // Closing Start by mouse can leave the taskbar elevated even after the
+    // pointer leaves. Neither a slow sampling interval nor the old 1.5s
+    // cleanup deadline should ever remove the only visible copy.
+    close.begin(5000);
+    for (auto now:{5500ull,6550ull,15000ull,65000ull}) {
+        auto held=close.check(now,false,false);
+        assert(close.retain(now) && held.show && !held.retryMs && !held.raise);
+    }
+    assert(close.check(65001,true,false).present);
+    assert(close.check(65010,true,false).show);
+    auto recovered=close.check(65040,true,false);
+    assert(!recovered.show && recovered.retryMs==1500);
+    assert(close.check(65100,false,false).show);
+    assert(close.check(70000,true,false).present);
+    assert(!close.check(70040,true,false).show);
+    assert(!close.retain(71541));
+    puts("Start closing, delayed taskbar, late raises, repeated presses and click-through passed.");
+}
+
 void sessionTransitions() {
     Visibility state;
     assert(!state.desktopOff());
@@ -52,6 +106,7 @@ void settings() {
     assert(GetTempFileNameW(folder,L"stb",0,path));
     auto cfg = Config::load(path);
     assert(cfg.position==Position::Weather && cfg.seconds==2 && cfg.mask==All);
+    assert(!Config{}.hideFullscreen && !cfg.hideFullscreen);
     assert(!cfg.temperatures);
     cfg.mask = Cpu|Disk;
     cfg.toggleTemperature(Cpu);
@@ -60,7 +115,7 @@ void settings() {
     cfg.x=330; cfg.y=220;
     cfg.position = Position::Weather;
     cfg.passThrough = cfg.bits = true;
-    cfg.hideFullscreen = false;
+    cfg.hideFullscreen = true;
     cfg.english = true;
     cfg.theme = Theme::Dark;
     cfg.scale = 120;
@@ -68,7 +123,9 @@ void settings() {
     auto copy = Config::load(path);
     assert(copy.mask==cfg.mask && copy.seconds==5 && copy.position==Position::Weather);
     assert(copy.x==330 && copy.y==220 && copy.adapter==cfg.adapter);
-    assert(copy.passThrough && copy.bits && !copy.hideFullscreen && copy.english);
+    assert(copy.passThrough && copy.bits && copy.hideFullscreen && copy.english);
+    copy.hideFullscreen=false;
+    assert(copy.save(path) && !Config::load(path).hideFullscreen);
     assert(copy.theme==Theme::Dark && copy.scale==120);
     assert(copy.temperatures==Cpu);
     copy.toggleTemperature(Gpu);
@@ -84,7 +141,7 @@ void settings() {
     assert(copy.mask==All && copy.scale==100 && copy.seconds==2);
     assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=7\0Interval=2\0",path));
     copy = Config::load(path);
-    assert(!copy.english && !copy.temperatures);
+    assert(!copy.english && !copy.temperatures && !copy.hideFullscreen);
     DeleteFileW(path);
 }
 void formatting() {
@@ -149,6 +206,7 @@ int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     sessionTransitions();
+    startClosing();
     placementStability();
     temperatureTests();
     formatting();

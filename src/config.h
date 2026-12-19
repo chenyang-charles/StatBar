@@ -20,7 +20,7 @@ struct Config {
     Theme theme = Theme::System;
     Position position = Position::Weather;
     int x = 0, y = 0;  // Primary work area, in logical pixels.
-    bool bits = false, passThrough = false, hideFullscreen = true;
+    bool bits = false, passThrough = false, hideFullscreen = false;
     bool english = PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_CHINESE;
     const wchar_t* tr(const wchar_t* zh,const wchar_t* en) const { return english ? en : zh; }
     std::wstring adapter;

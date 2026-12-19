@@ -12,8 +12,8 @@ void checkStrip(Ui& ui,float scale,int width) {
     Values previous;
     for (int step=0;step<8;++step) {
         ui.preview={step==0?NAN:step==4?100.:53.,step==4?99.:5.,
-                    step==2?999000000.:45.,step==5?999999.:5500.,
-                    step==7?0.:2560000.,2000.,step==6?NAN:step==3?104.:43.,
+                    step==2?999000000.:step==1?999.:45.,step==5?999999.:step==4?99500.:5500.,
+                    step==7?0.:step==5?10900000.:2560000.,step==1?NAN:2000.,step==6?NAN:step==3?104.:43.,
                     step==3?50.:42.,step==1 || step==2};
         Values current(ui);
         auto render=[&](DWORD* target,TextCache& fonts,bool reuse) {
@@ -37,7 +37,7 @@ void renderTests() {
     assert(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok);
     Ui ui;
     ui.inTaskbar=true;
-    for (float scale:{1.f,1.25f,1.5f,3.f}) for (bool temperatures:{false,true}) {
+    for (float scale:{.88f,.9f,1.f,1.25f,1.5f,1.75f,2.f,2.875f,3.f}) for (bool temperatures:{false,true}) {
         ui.dark=temperatures;
         ui.config.english=scale>1.25f;
         ui.config.temperatures=temperatures?Cpu|Gpu:0;

@@ -89,7 +89,6 @@ void Visibility::detach() {
     KillTimer(bar,NotifyTimer);
     KillTimer(bar,Watchdog);
     KillTimer(bar,MenuExitTimer);
-    KillTimer(bar,MenuReleaseTimer);
 }
 void Visibility::queueOrder(bool transition) {
     transitionPending |= transition;
@@ -136,6 +135,10 @@ void CALLBACK Visibility::event(HWINEVENTHOOK hook,DWORD type,HWND hwnd,LONG obj
 }
 void Visibility::watchTaskbar(HWND taskbar) {
     if (shell==taskbar && (!taskbar || (shellOrder && shellMove))) return;
+    if (shell!=taskbar) {
+        closing={};
+        KillTimer(bar,MenuExitTimer);
+    }
     if (shellOrder) UnhookWinEvent(shellOrder);
     if (shellMove) UnhookWinEvent(shellMove);
     shellOrder=shellMove=nullptr;
@@ -203,27 +206,54 @@ void Visibility::watchAnimation(bool enable) {
         reorder=nullptr;
     }
 }
+MenuClose::Step MenuClose::check(ULONGLONG now,bool primary,bool through) {
+    // The cleanup timer can run after a late raise. Recheck ownership before
+    // discarding a copy whose hidden grace period has just expired.
+    if (!closed || (primary && !retain(now))) return {};
+    const auto elapsed=now-closed;
+    // A click-through window never wins hit testing. Allow a longer animation
+    // window before relying on its ordinary Z-order instead.
+    const UINT guard=through?260:120;
+    if (elapsed<guard) return {true,guard-UINT(elapsed)};
+    if (!primary) {
+        stable=release=0;
+        // A second click on Start can keep Explorer's taskbar in a higher
+        // layer indefinitely. Stop fast retries, NOT the visible copy.
+        // Normal samples and window events will recheck the layer.
+        if (elapsed>=450) return {true};
+        bool raise=now>=nextRaise;
+        if (raise) nextRaise=now+64;
+        return {true,24,false,raise};
+    }
+    if (!stable) {
+        stable=now;
+        return {true,32,true};
+    }
+    if (now-stable<32) return {true,32-UINT(now-stable)};
+    // Only a hidden copy can expire. The timeout starts *after* recovery.
+    if (!release) release=now+1500;
+    return {false,UINT(release-now)};
+}
+
 bool Visibility::shellMenu(HWND front) {
     if (front!=checkedFront) {
         checkedFront=front;
         bool open=isShellMenu(front);
         if (open) {
-            menuClosedAt=0;
+            closing={};
             KillTimer(bar,MenuExitTimer);
-            KillTimer(bar,MenuReleaseTimer);
         } else if (menuOpen && shell) {
-            menuClosedAt=GetTickCount64();
-            SetTimer(bar,MenuExitTimer,140,nullptr);
-            SetTimer(bar,MenuReleaseTimer,1550,nullptr);
+            closing.begin(GetTickCount64());
+            SetTimer(bar,MenuExitTimer,120,nullptr);
         }
         menuOpen=open;
     }
     return menuOpen;
 }
 bool Visibility::keepMenuWindow() const {
-    return menuClosedAt && GetTickCount64()-menuClosedAt<1500;
+    return closing.retain(GetTickCount64());
 }
-HWND Visibility::restoreDockOrder(bool hasMirror) {
+HWND Visibility::restoreDockOrder(bool hasMirror,bool& present) {
     HWND front=GetForegroundWindow();
     bool open=shellMenu(front);
     // Prepare even if a resumed strip is waiting for its first worker frame.
@@ -237,12 +267,23 @@ HWND Visibility::restoreDockOrder(bool hasMirror) {
     // Activation may briefly be empty between Start and Search. Destroying
     // the child in that gap would make it impossible to replace until exit.
     if (open) return taskbar;
-    // The compositor can still show the taskbar in front for a frame after
-    // hit testing has switched back to the strip. Allow that frame to finish.
-    if (hasMirror && menuClosedAt && GetTickCount64()-menuClosedAt<120) return taskbar;
+    const bool through=(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
+    const bool behind=hit==taskbar && (!through || above(taskbar,bar));
+    if (hasMirror && taskbar && taskbar==shell && (keepMenuWindow() || behind)) {
+        const bool primary=through ? !behind : hit==bar;
+        const auto step=closing.check(GetTickCount64(),primary,through);
+        // A queued timer from a previous close must not cancel the new
+        // close's confirmation. The deadline belongs to this transition.
+        if (step.retryMs) SetTimer(bar,MenuExitTimer,step.retryMs,nullptr);
+        if (step.show) {
+            present=step.present;
+            if (behind && (step.raise || (!step.retryMs && above(taskbar,bar))))
+                SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+            return taskbar;
+        }
+    }
     // Only correct Explorer's taskbar, never raise over a real occluder.
-    if (!hit || hit!=taskbar) return nullptr;
-    if (!(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) || above(hit,bar))
+    if (taskbar && behind)
         SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
     return nullptr;
 }
@@ -255,6 +296,8 @@ HWND Visibility::coveringWindow(HWND taskbar) const {
     DWORD pid=0;
     GetWindowThreadProcessId(top,&pid);
     if (pid==GetCurrentProcessId() || cloaked(top) || (menuOpen && top==checkedFront)) return nullptr;
+    // Start's backdrop can outlive its foreground status during dismissal.
+    if (shell && keepMenuWindow() && isShellMenu(top)) return nullptr;
     // A click-through strip also hits windows underneath it. Verify Z-order.
     if ((GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && !above(top,bar)) return nullptr;
     if (rootAt(r.left+1,r.top+1)!=top || rootAt(r.right-2,r.bottom-2)!=top ||
@@ -267,13 +310,13 @@ View Visibility::check(bool dock,bool hideFullscreen,bool interacting) {
         watchTaskbar(nullptr);
         watch(nullptr,false);
         KillTimer(bar,MenuExitTimer);
-        KillTimer(bar,MenuReleaseTimer);
-        menuClosedAt=0;
+        closing={};
         return View::ScreenOff;
     }
     HWND front=GetForegroundWindow();
     HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
     bool menu=shellMenu(front);
+    bool floatOverFullscreen=false;
     MONITORINFO screen{};
     screen.cbSize=sizeof(screen);
     if (!interacting && GetMonitorInfoW(MonitorFromPoint({},MONITOR_DEFAULTTOPRIMARY),&screen)) {
@@ -286,15 +329,21 @@ View Visibility::check(bool dock,bool hideFullscreen,bool interacting) {
         RECT t{};
         if (dock && taskbar && GetWindowRect(taskbar,&t) &&
             taskbarState(screen.rcMonitor,t,IsWindowVisible(taskbar)!=FALSE)==TaskbarState::Hidden) {
-            watch(nullptr,false);
-            return View::TaskbarHidden;
+            // Some shells move the entire taskbar offscreen in full screen.
+            // Only inspect the foreground bounds on this exceptional path
+            // when hiding is disabled. Keep ordinary auto-hide behavior.
+            if (hideFullscreen || menu || !isFullscreen(front,taskbar,screen)) {
+                watch(front,false);
+                return View::TaskbarHidden;
+            }
+            floatOverFullscreen=true;
         }
         if (HWND cover=coveringWindow(taskbar)) {
             watch(cover,true);
             return View::Covered;
         }
     }
-    watch(hideFullscreen?front:nullptr,false);
-    return View::Visible;
+    watch(hideFullscreen || floatOverFullscreen ? front : nullptr,false);
+    return floatOverFullscreen ? View::FloatOverFullscreen : View::Visible;
 }
 } // namespace statbar

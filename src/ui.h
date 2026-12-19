@@ -45,6 +45,7 @@ public:
     ~Surface();
     void clear();
     bool hasMirror() const {return mirror!=nullptr;}
+    bool showCached(HWND window) const {return dc && present(window,nullptr);}
     void hideMirror();
     void showInTaskbar(HWND taskbar, POINT position);
     bool draw(HWND window, int x, int y, float scale, Ui& ui, bool panel, bool force = false,

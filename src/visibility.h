@@ -4,7 +4,24 @@
 namespace statbar {
 constexpr UINT VisibilityChanged = WM_APP + 15;
 constexpr UINT TaskbarOrderChanged = WM_APP + 16;
-enum class View { Visible, Covered, Fullscreen, TaskbarHidden, ScreenOff };
+enum class View { Visible, FloatOverFullscreen, Covered, Fullscreen, TaskbarHidden, ScreenOff };
+
+// Foreground, hit testing and the compositor can switch back from Start at
+// different times. Keep the taskbar copy until the primary is stable.
+class MenuClose {
+public:
+    struct Step {
+        bool show = false;
+        UINT retryMs = 0;
+        bool present = false;
+        bool raise = false;
+    };
+    void begin(ULONGLONG now) { *this={}; closed=now; }
+    bool retain(ULONGLONG now) const { return closed && (!release || now<release); }
+    Step check(ULONGLONG now,bool primary,bool through);
+private:
+    ULONGLONG closed=0, stable=0, nextRaise=0, release=0;
+};
 
 // Owned by the UI thread. WinEvent callbacks schedule work on the bar window.
 class Visibility {
@@ -20,17 +37,16 @@ public:
     bool takeLayout() { bool value=layoutPending; layoutPending=false; return value; }
     void positionChanged(const WINDOWPOS& pos);
     // Returns the taskbar when Start requires a display within its layer.
-    HWND restoreDockOrder(bool hasMirror);
+    HWND restoreDockOrder(bool hasMirror,bool& present);
     bool desktopOff() const {return screenOff || locked || disconnected || sleeping;}
     static constexpr UINT_PTR NotifyTimer = 52;
     static constexpr UINT_PTR Watchdog = 53;
     static constexpr UINT_PTR DockSettleTimer = 54;
     static constexpr UINT_PTR MenuExitTimer = 55;
-    static constexpr UINT_PTR MenuReleaseTimer = 59;
 private:
     HWND bar{}, tracked{}, checkedFront{}, shell{};
     bool menuOpen=false, orderPending=false, transitionPending=false;
-    ULONGLONG menuClosedAt=0;
+    MenuClose closing;
     HWINEVENTHOOK foreground{}, minimize{}, moved{}, closed{}, reorder{}, cloak{}, desktop{};
     HWINEVENTHOOK shellOrder{}, shellMove{};
     HPOWERNOTIFY display{};

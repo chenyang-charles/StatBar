@@ -44,6 +44,7 @@ class App {
     Worker worker;
     Visibility visibility;
     View view = View::Visible;
+    bool fullscreenFloat = false;
     ULONG_PTR samples = 0;
     ULONGLONG readingAt = 0;
     UINT samplePeriod = 0, failures = 0;
@@ -81,12 +82,20 @@ class App {
     }
     void checkDockOrder(bool transition=false) {
         bool docked=view==View::Visible && ui.inTaskbar;
-        HWND taskbar=docked && !active() && !pressing && !inMenu ?
-            visibility.restoreDockOrder(strip.hasMirror()) : nullptr;
+        bool present=false;
+        const bool maintainCopy=strip.hasMirror() && !dragging;
+        HWND taskbar=docked && (maintainCopy || (!active() && !pressing && !inMenu)) ?
+            visibility.restoreDockOrder(strip.hasMirror(),present) : nullptr;
+        // Resubmit the existing image once before the taskbar copy goes
+        // away, without waiting for the counters to change or sampling again.
+        if (present && !strip.showCached(bar)) {
+            forcePaint=true;
+            retryFrame();
+        }
         if (docked && !taskbar && strip.hasMirror() && visibility.keepMenuWindow())
             strip.hideMirror();
         else strip.showInTaskbar(taskbar,barPoint);
-        if (docked && transition) visibility.watchAnimation(!taskbar);
+        if (docked && transition) visibility.watchAnimation(!taskbar || visibility.keepMenuWindow());
     }
     static void memoryPriority(ULONG value) {
         // Make inactive pages cheaper for Windows to reclaim under pressure.
@@ -96,7 +105,15 @@ class App {
     }
     void refreshView(bool configure=false,bool sample=false) {
         bool dock=cfg.position==Position::Weather || cfg.position==Position::Auto;
-        auto next=visibility.check(dock,cfg.hideFullscreen,active() || pressing || inMenu);
+        const bool interacting=active() || pressing || inMenu;
+        auto next=visibility.check(dock,cfg.hideFullscreen,interacting);
+        const bool floatNow=next==View::FloatOverFullscreen ||
+            (next==View::Visible && fullscreenFloat && interacting && dock && !cfg.hideFullscreen);
+        if (next==View::FloatOverFullscreen) next=View::Visible;
+        if (fullscreenFloat!=floatNow) {
+            fullscreenFloat=floatNow;
+            configure=true;
+        }
         bool layout=visibility.takeLayout();
         if (next!=View::Visible) {
             if (view==View::Visible) {
@@ -144,17 +161,24 @@ class App {
         }
         // Remeasure once after the last geometry event, independently of
         // counter sampling. During animation keep using cheap HWND checks.
-        if (layout && dock) SetTimer(bar,MeasureTimer,250,nullptr);
+        if (layout && dock && !fullscreenFloat) SetTimer(bar,MeasureTimer,250,nullptr);
         if (configure) {
-            worker.configure(cfg,width,height,false);
+            // Switch placement without resetting the metrics or changing the
+            // saved taskbar preference. Skip Explorer measurements while away.
+            if (fullscreenFloat) {
+                Config floating=cfg;
+                floating.position=Position::Corner;
+                worker.configure(floating,width,height,false);
+            } else worker.configure(cfg,width,height,false);
             scheduleSample(warming?1000:cfg.seconds*1000);
-        } else if (sample) {
+        }
+        if (sample) {
             if (warming) {
                 warming=false;
                 scheduleSample(cfg.seconds*1000);
             }
             worker.requestSample();
-        } else if (layout) worker.requestLayout();
+        } else if (layout && !configure && !fullscreenFloat) worker.requestLayout();
     }
     void recalc() {
         closeHint();
@@ -513,7 +537,7 @@ class App {
                 else if (wp==LayoutTimer || wp==RetryTimer || wp==MeasureTimer) {
                     KillTimer(bar,wp);
                     if (view==View::Visible) worker.requestLayout(wp==MeasureTimer);
-                } else if (wp==Visibility::MenuExitTimer || wp==Visibility::MenuReleaseTimer) {
+                } else if (wp==Visibility::MenuExitTimer) {
                     KillTimer(bar,wp);
                     checkDockOrder();
                 } else if (wp==Visibility::DockSettleTimer) {

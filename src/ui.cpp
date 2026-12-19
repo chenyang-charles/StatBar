@@ -239,14 +239,23 @@ void drawBar(Canvas& b,const Values& v,float width,const Values* last=nullptr) {
     auto transfer = [&](bool net,float col) {
         const float inset = full?5.f:col>=55?3.f:col>=42?1.5f:.5f;
         const float tag = full?14.f:col>=52?12.f:9.5f;
+        const int first=net?0:2;
+        // At full width the symbols and units have fixed positions. Most
+        // ticks only change the numbers. Compact layouts pack text together.
+        const bool keepSymbols=full && last;
+        const bool keepUnits=keepSymbols && v.rates[first].unit==last->rates[first].unit &&
+                            v.rates[first+1].unit==last->rates[first+1].unit;
+        if (keepSymbols) b.clearColumn(x+19,(keepUnits?50.f:col)-19);
         for (int i=0;i<2;++i) {
-            const Rate& r = v.rates[(net?0:2)+i];
+            const Rate& r = v.rates[first+i];
             float y = i?29.5f:12.5f;
-            if (net) b.arrow(x+inset+tag/2,y,!i,i?p.blue:p.green);
-            else b.text(i?L"W":L"R",x+inset,y,tag,col<44?9.5f:10.5f,p.sub,true,1,true);
+            if (!keepSymbols) {
+                if (net) b.arrow(x+inset+tag/2,y,!i,i?p.blue:p.green);
+                else b.text(i?L"W":L"R",x+inset,y,tag,col<44?9.5f:10.5f,p.sub,true,1,true);
+            }
             if (full) {
                 b.text(r.number,x+20,y,28,12,p.fg,true,2,true);
-                b.text(r.unit,x+51,y+.3f,28,10.2f,p.sub);
+                if (!keepUnits) b.text(r.unit,x+51,y+.3f,28,10.2f,p.sub);
                 continue;
             }
             float left = x+inset+tag+1.2f;
@@ -306,7 +315,7 @@ void drawBar(Canvas& b,const Values& v,float width,const Values* last=nullptr) {
             chipSpace*((temperatures&flag)?TemperatureWidth:ChipWidth)/target : chipCol;
         if (last && v.same(*last,flag)) {x+=col; continue;}
         const bool keepLabel=last && !rates && (flag==Gpu || v.cpuZone==last->cpuZone);
-        if (last) b.clearColumn(x,col,keepLabel?19.f:0.f);
+        if (last && !(rates && full)) b.clearColumn(x,col,keepLabel?19.f:0.f);
         if (rates) transfer(flag==Net,col);
         else {
             bool cpu=flag==Cpu;
@@ -633,13 +642,16 @@ void Surface::showInTaskbar(HWND taskbar,POINT position) {
     }
     if (mirror && (GetWindowThreadProcessId(mirror,nullptr)!=GetCurrentThreadId() ||
                    GetParent(mirror)!=taskbar)) removeMirror();
-    if ((mirror && !mirrorDirty) || rejectedParent==taskbar) return;
+    if (rejectedParent==taskbar) return;
+    RECT bounds{position.x,position.y,position.x+width,position.y+height},current{};
+    const bool inPlace=mirror && IsWindowVisible(mirror) && GetTopWindow(taskbar)==mirror &&
+                       GetWindowRect(mirror,&current) && EqualRect(&bounds,&current);
+    if (inPlace && !mirrorDirty) return;
 
     // Start temporarily elevates the taskbar above desktop overlays. Keep the
     // original window and its input handling intact. Only share its rendered
-    // pixels with a short-lived, mouse-transparent child in the taskbar.
-    RECT bounds{position.x,position.y,position.x+width,position.y+height};
-    MapWindowPoints(nullptr,taskbar,reinterpret_cast<POINT*>(&bounds),2);
+    // pixels with a mouse-transparent child in the taskbar.
+    if (!inPlace) MapWindowPoints(nullptr,taskbar,reinterpret_cast<POINT*>(&bounds),2);
     if (!mirror) {
         if (IsHungAppWindow(taskbar)) return;
         constexpr DWORD ex=WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_NOPARENTNOTIFY;
@@ -656,8 +668,10 @@ void Surface::showInTaskbar(HWND taskbar,POINT position) {
     // A foreground event can arrive before the first frame after a pause.
     // Reserve the child then, but never expose an unpainted window.
     if (!dc) return;
-    if (!present(mirror,nullptr) || !SetWindowPos(mirror,HWND_TOP,bounds.left,bounds.top,width,height,
-                                                 SWP_NOACTIVATE|SWP_SHOWWINDOW)) return;
+    if (mirrorDirty && !present(mirror,nullptr)) return;
+    // Updating readings alone must not restack Explorer's windows.
+    if (!inPlace && !SetWindowPos(mirror,HWND_TOP,bounds.left,bounds.top,width,height,
+                                  SWP_NOACTIVATE|SWP_SHOWWINDOW)) return;
     mirrorDirty=false;
 }
 } // namespace statbar
