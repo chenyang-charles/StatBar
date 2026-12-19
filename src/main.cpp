@@ -66,9 +66,10 @@ class App {
         SetCoalescableTimer(bar,SampleTimer,milliseconds,nullptr,50);
     }
     void checkDockOrder(bool transition=false) {
-        if (view!=View::Visible || !ui.inTaskbar) return;
-        if (transition) visibility.watchAnimation(true);
-        if (!active() && !pressing && !inMenu) visibility.restoreDockOrder();
+        bool docked=view==View::Visible && ui.inTaskbar;
+        HWND taskbar=docked && !active() && !pressing && !inMenu ? visibility.restoreDockOrder() : nullptr;
+        strip.showInTaskbar(taskbar,barPoint);
+        if (docked && transition) visibility.watchAnimation(!taskbar);
     }
     static void memoryPriority(ULONG value) {
         // Make inactive pages cheaper for Windows to reclaim under pressure.
@@ -445,7 +446,10 @@ class App {
                 else if (wp==Visibility::DockSettleTimer) {
                     visibility.watchAnimation(false);
                     checkDockOrder();
-                } else if (wp==Visibility::NotifyTimer || wp==Visibility::Watchdog) refreshView();
+                } else if (wp==Visibility::NotifyTimer || wp==Visibility::Watchdog) {
+                    refreshView();
+                    checkDockOrder();
+                }
                 return 0;
             case TaskbarOrderChanged: checkDockOrder(wp!=0); return 0;
             case VisibilityChanged: refreshView(); return 0;

@@ -21,6 +21,23 @@ bool above(HWND window,HWND bar) {
     for (int i=0;prev && prev!=window && i<64;++i) prev=GetWindow(prev,GW_HWNDPREV);
     return prev==window;
 }
+bool isStartHost(HWND window) {
+    // On Windows 11, SearchHost can own the foreground throughout Start.
+    wchar_t cls[64]{};
+    if (!window || !GetClassNameW(window,cls,ARRAYSIZE(cls)) ||
+        wcscmp(cls,L"Windows.UI.Core.CoreWindow")) return false;
+    DWORD pid{};
+    GetWindowThreadProcessId(window,&pid);
+    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if (!process) return false;
+    wchar_t path[MAX_PATH]{};
+    DWORD count=ARRAYSIZE(path);
+    bool ok=QueryFullProcessImageNameW(process,0,path,&count)!=FALSE;
+    CloseHandle(process);
+    const wchar_t* name=ok ? wcsrchr(path,L'\\') : nullptr;
+    return name && (!_wcsicmp(name+1,L"StartMenuExperienceHost.exe") ||
+                    !_wcsicmp(name+1,L"SearchHost.exe"));
+}
 bool isFullscreen(HWND window, HWND taskbar, const MONITORINFO& screen) {
     RECT r{};
     if (!window || window==taskbar || !IsWindowVisible(window) || IsIconic(window) ||
@@ -131,14 +148,26 @@ void Visibility::watchAnimation(bool enable) {
         reorder=nullptr;
     }
 }
-void Visibility::restoreDockOrder() const {
+HWND Visibility::restoreDockOrder() {
     RECT r{};
-    if (!IsWindowVisible(bar) || !GetWindowRect(bar,&r)) return;
+    if (!IsWindowVisible(bar) || !GetWindowRect(bar,&r)) return nullptr;
     HWND hit=rootAt((r.left+r.right)/2,(r.top+r.bottom)/2);
+    // Start raises the taskbar above topmost apps without changing normal
+    // Z-order. Prepare the display as soon as Start takes the foreground,
+    // before the taskbar changes layers and stops accepting new children.
+    HWND front=GetForegroundWindow();
+    if (front!=checkedFront) {
+        checkedFront=front;
+        startOpen=isStartHost(front);
+    }
     // Only correct Explorer's taskbar, never raise over a real occluder.
-    if (!hit || hit==bar || hit!=FindWindowW(L"Shell_TrayWnd",nullptr)) return;
-    if ((GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) && !above(hit,bar)) return;
-    SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    if (!hit || (hit==bar && !startOpen)) return nullptr;
+    HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    if (hit!=bar && hit!=taskbar) return nullptr;
+    if (startOpen) return taskbar;
+    if (!(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT) || above(hit,bar))
+        SetWindowPos(bar,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    return nullptr;
 }
 HWND Visibility::coveringWindow(HWND taskbar) const {
     RECT r{}, bounds{};

@@ -55,7 +55,7 @@ The pies fill clockwise from the top. A dash means the counter is warming up or 
 - **Match your desktop.** Select System, Light or Dark and one of three sizes. Available taskbar space can limit the final size.
 - **Keep the mouse free.** Enable click-through to interact with the window underneath. Open the tray menu or run StatBar again to reach Settings. Start with Windows is opt-in.
 
-StatBar paints a transparent window over a free taskbar area. It does not modify Explorer or reserve space. Taskbar changes can take a few seconds to settle. Use **Float** if your shell layout or Windows build does not expose a usable gap.
+StatBar paints a transparent window over a free taskbar area. While Start is open, StatBar temporarily displays the same readings in a click-through child window on the taskbar. It does not inject code into Explorer or reserve space. Taskbar changes can take a few seconds to settle. Use **Float** if your shell layout or Windows build does not expose a usable gap.
 
 ## What runs in the background?
 
@@ -93,6 +93,8 @@ Use Visual Studio 2022 with Desktop development with C++ and a Windows SDK. In a
 The first command builds a standalone x64 executable with a statically linked C++ runtime. The second checks configuration, units, session transitions, placement and sampling. To test a running instance, compile `.\build.cmd visibility` and run `.\build\visibility.exe --occlusion` or `.\build\visibility.exe --interactive`. The latter waits for you to activate the test window, then simulates a browser entering and exiting full screen.
 
 With the strip docked, run `.\build\visibility.exe --taskbar` to test taskbar stacking. The test minimizes and restores its own window and simulates the taskbar covering StatBar twice per transition. It checks that the strip returns above the taskbar without pausing or waiting for a sample.
+
+To check Start on Windows 11, run `.\build\visibility.exe --start`, press the Windows key, wait two seconds and dismiss Start. The test checks that the temporary display matches the strip while the taskbar is in front, then disappears without pausing monitoring. The test sends no keystrokes.
 
 [Report a bug or suggest an improvement](https://github.com/chenyang-charles/StatBar/issues). For layout issues, include your Windows build, display scaling, taskbar alignment and a cropped screenshot with personal details removed. Pull requests are welcome. See the [MIT license](LICENSE).
 

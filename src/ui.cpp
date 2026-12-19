@@ -469,6 +469,10 @@ struct Surface::Cache {
 Surface::Surface() = default;
 Surface::~Surface() { clear(); }
 void Surface::clear() {
+    removeMirror();
+    releaseBuffer();
+}
+void Surface::releaseBuffer() {
     cache.reset();
     if (dc) {
         if (previous) SelectObject(dc, previous);
@@ -480,7 +484,7 @@ void Surface::clear() {
 }
 bool Surface::resize(int w,int h) {
     if (w==width && h==height && pixels) return true;
-    clear();
+    releaseBuffer();
     BITMAPINFO info{};
     info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     info.bmiHeader.biWidth = w;
@@ -516,10 +520,56 @@ void Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool fo
             drawBar(canvas,v,float(w));
         }
     }
-    POINT dest{x,y}, src{};
+    POINT dest{x,y};
+    if (present(window,&dest) && !panel) {
+        cache->last = std::move(v);
+        mirrorDirty = true;
+    }
+}
+bool Surface::present(HWND window,POINT* dest) const {
+    POINT src{};
     SIZE size{width,height};
     BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    if (UpdateLayeredWindow(window,nullptr,&dest,&size,dc,&src,0,&blend,ULW_ALPHA) && !panel)
-        cache->last = std::move(v);
+    return UpdateLayeredWindow(window,nullptr,dest,&size,dc,&src,0,&blend,ULW_ALPHA)!=FALSE;
+}
+void Surface::removeMirror() {
+    rejectedParent=nullptr;
+    if (!mirror) return;
+    HWND old=mirror;
+    mirror=nullptr;
+    if (GetWindowThreadProcessId(old,nullptr)==GetCurrentThreadId()) DestroyWindow(old);
+}
+void Surface::showInTaskbar(HWND taskbar,POINT position) {
+    if (!taskbar) {
+        removeMirror();
+        return;
+    }
+    if (mirror && (GetWindowThreadProcessId(mirror,nullptr)!=GetCurrentThreadId() ||
+                   GetParent(mirror)!=taskbar)) removeMirror();
+    if (!dc || (mirror && !mirrorDirty) || rejectedParent==taskbar) return;
+
+    // Start temporarily elevates the taskbar above desktop overlays. Keep the
+    // original window and its input handling intact. Only share its rendered
+    // pixels with a short-lived, mouse-transparent child in the taskbar.
+    RECT bounds{position.x,position.y,position.x+width,position.y+height};
+    MapWindowPoints(nullptr,taskbar,reinterpret_cast<POINT*>(&bounds),2);
+    if (!mirror) {
+        if (IsHungAppWindow(taskbar)) return;
+        constexpr DWORD ex=WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_NOPARENTNOTIFY;
+        mirror=CreateWindowExW(ex,L"Static",nullptr,WS_CHILD|WS_DISABLED|WS_CLIPSIBLINGS,
+                               bounds.left,bounds.top,width,height,taskbar,nullptr,GetModuleHandleW(nullptr),nullptr);
+        // If StatBar started after the shell raised the taskbar, wait for
+        // the next opening instead of retrying on each reorder or sample.
+        if (!mirror) {
+            if (GetLastError()==ERROR_ACCESS_DENIED) rejectedParent=taskbar;
+            return;
+        }
+    }
+    if (!present(mirror,nullptr) || !SetWindowPos(mirror,HWND_TOP,bounds.left,bounds.top,width,height,
+                                                 SWP_NOACTIVATE|SWP_SHOWWINDOW)) {
+        removeMirror();
+        return;
+    }
+    mirrorDirty=false;
 }
 } // namespace statbar

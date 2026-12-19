@@ -39,6 +39,7 @@ public:
     Surface& operator=(const Surface&) = delete;
     ~Surface();
     void clear();
+    void showInTaskbar(HWND taskbar, POINT position);
     void draw(HWND window, int x, int y, float scale, Ui& ui, bool panel, bool force = false,
               int compactWidth = 0, bool docked = false);
 private:
@@ -47,6 +48,11 @@ private:
     HGDIOBJ previous = nullptr;
     void* pixels = nullptr;
     int width = 0, height = 0;
+    HWND mirror = nullptr, rejectedParent = nullptr;
+    bool mirrorDirty = false;
+    void releaseBuffer();
+    void removeMirror();
+    bool present(HWND window, POINT* dest) const;
     struct Cache;
     std::unique_ptr<Cache> cache;
     bool resize(int w, int h);

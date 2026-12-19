@@ -15,13 +15,15 @@ public:
     bool power(WPARAM event, LPARAM data);
     View check(bool dock, bool hideFullscreen, bool interacting);
     void watchAnimation(bool enable);
-    void restoreDockOrder() const;
+    // Returns the taskbar when Start requires a display within its layer.
+    HWND restoreDockOrder();
     bool desktopOff() const {return screenOff || locked || disconnected || sleeping;}
     static constexpr UINT_PTR NotifyTimer = 52;
     static constexpr UINT_PTR Watchdog = 53;
     static constexpr UINT_PTR DockSettleTimer = 54;
 private:
-    HWND bar{}, tracked{};
+    HWND bar{}, tracked{}, checkedFront{};
+    bool startOpen=false;
     HWINEVENTHOOK foreground{}, minimize{}, moved{}, closed{}, reorder{};
     HPOWERNOTIFY display{};
     bool locked=false, disconnected=false, screenOff=false, sleeping=false, registered=false;

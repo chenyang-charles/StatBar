@@ -1,7 +1,8 @@
 // Integration test against a running StatBar with fullscreen hiding enabled.
 // From an x64 VS developer prompt, in the project root:
 // cl /std:c++17 /EHsc /O2 /W4 /Fobuild\visibility.obj /Febuild\visibility.exe tests\visibility.cpp user32.lib
-// visibility.exe [--occlusion | --fullscreen | --interactive | --taskbar] [--hold-ms 2200]
+// visibility.exe [--occlusion | --fullscreen | --interactive | --taskbar | --start] [--hold-ms 2200]
+// --start observes one manual open/close of Start. It sends no keystrokes.
 // --taskbar exercises minimize/restore with a docked strip and a visible taskbar.
 // --interactive waits for the test window to receive focus before changing
 // the same window to fullscreen, as a browser would on F11.
@@ -99,6 +100,69 @@ bool aboveTaskbar(HWND taskbar) {
         if (w==taskbar) return false;
     }
     return false;
+}
+
+int checkStart() {
+    HWND taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
+    RECT r{},t{},overlap{};
+    if (!running() || !GetWindowRect(bar,&r) || !GetWindowRect(taskbar,&t) ||
+        !IntersectRect(&overlap,&r,&t) || !EqualRect(&overlap,&r)) {
+        puts("Unavailable: dock StatBar on a visible taskbar first.");
+        return 2;
+    }
+    puts("Press the Windows key, leave Start open for two seconds, then dismiss it.");
+    fflush(stdout);
+    auto begin=GetTickCount64();
+    ULONGLONG opened=0,closed=0;
+    bool sawCover=false;
+    const bool through=(GetWindowLongPtrW(bar,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
+    while (GetTickCount64()-begin<45000) {
+        Sleep(15);
+        auto now=GetTickCount64();
+        wchar_t cls[64]{};
+        GetClassNameW(GetForegroundWindow(),cls,ARRAYSIZE(cls));
+        if (!wcscmp(cls,L"Windows.UI.Core.CoreWindow")) {
+            if (!opened) opened=now;
+            closed=0;
+        } else if (!opened) continue;
+        else if (!closed) closed=now;
+        if (!running() || !GetWindowRect(bar,&r)) {
+            puts("FAIL: the strip was hidden or paused.");
+            return 1;
+        }
+        // Ordinary Z-order still reports StatBar above the raised taskbar.
+        // Check the actual hit and the visible child at the same location.
+        POINT p{(r.left+r.right)/2,(r.top+r.bottom)/2};
+        HWND hit=GetAncestor(WindowFromPoint(p),GA_ROOT);
+        ScreenToClient(taskbar,&p);
+        HWND child=ChildWindowFromPointEx(taskbar,p,CWP_SKIPINVISIBLE);
+        DWORD pid{};
+        GetWindowThreadProcessId(child,&pid);
+        bool own=pid==GetProcessId(process);
+        if (!closed && now-opened>=150 && hit==taskbar) {
+            RECT copy{};
+            if (!own || !IsWindowVisible(child) || !GetWindowRect(child,&copy) || !EqualRect(&r,&copy) ||
+                !(GetWindowLongPtrW(child,GWL_EXSTYLE)&WS_EX_TRANSPARENT)) {
+                puts("FAIL: the taskbar covered the strip without a matching display.");
+                return 1;
+            }
+            sawCover=true;
+        }
+        if (closed && now-closed>=400) {
+            if (!sawCover || closed-opened<1000) {
+                puts("Unavailable: no sustained Start transition observed.");
+                return 2;
+            }
+            if (own || !(through ? aboveTaskbar(taskbar) : hit==bar)) {
+                puts("FAIL: normal taskbar display was not restored.");
+                return 1;
+            }
+            printf("PASS Start: %llu ms, display matched, no pause, temporary display removed.\n",closed-opened);
+            return 0;
+        }
+    }
+    puts("Unavailable: timed out waiting for Start to open and close.");
+    return 2;
 }
 
 int checkTaskbar() {
@@ -233,9 +297,10 @@ int check(bool full,DWORD hold) {
 
 int wmain(int argc,wchar_t** argv) {
     DWORD hold=2200;
-    bool cover=true,full=true,taskbar=false;
+    bool cover=true,full=true,taskbar=false,start=false;
     for (int i=1;i<argc;i++) {
         if (!wcscmp(argv[i],L"--taskbar") && argc==2) taskbar=true;
+        else if (!wcscmp(argv[i],L"--start") && argc==2) start=true;
         else if (!wcscmp(argv[i],L"--occlusion")) full=false;
         else if (!wcscmp(argv[i],L"--fullscreen")) cover=false;
         else if (!wcscmp(argv[i],L"--interactive")) {interactive=true;cover=false;}
@@ -259,6 +324,7 @@ int wmain(int argc,wchar_t** argv) {
     }
     int result=0;
     if (taskbar) result=checkTaskbar();
+    else if (start) result=checkStart();
     else {
         if (cover) result=check(false,hold);
         if (!result && full) result=check(true,300);
