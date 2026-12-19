@@ -3,6 +3,7 @@
 #include "../src/placement.h"
 #include "../src/visibility.h"
 #include "placement_stability.h"
+#include "temperature.h"
 #include <objbase.h>
 #include <wtsapi32.h>
 #include <cassert>
@@ -50,7 +51,9 @@ void settings() {
     assert(GetTempFileNameW(folder,L"stb",0,path));
     auto cfg = Config::load(path);
     assert(cfg.position==Position::Weather && cfg.seconds==2 && cfg.mask==All);
+    assert(!cfg.temperatures);
     cfg.mask = Cpu|Disk;
+    cfg.toggleTemperature(Cpu);
     cfg.seconds = 5;
     cfg.adapter = L"{00112233-4455-6677-8899-AABBCCDDEEFF}";
     cfg.x=330; cfg.y=220;
@@ -66,11 +69,21 @@ void settings() {
     assert(copy.x==330 && copy.y==220 && copy.adapter==cfg.adapter);
     assert(copy.passThrough && copy.bits && !copy.hideFullscreen && copy.english);
     assert(copy.theme==Theme::Dark && copy.scale==120);
+    assert(copy.temperatures==Cpu);
+    copy.toggleTemperature(Gpu);
+    assert(copy.mask==(Cpu|Gpu|Disk) && copy.temperatures==(Cpu|Gpu));
+    assert(copy.save(path) && Config::load(path).temperatures==(Cpu|Gpu));
+    copy.toggleTemperature(Cpu);
+    assert(copy.mask==(Cpu|Gpu|Disk) && copy.temperatures==Gpu);
+    assert(copy.save(path) && Config::load(path).temperatures==Gpu);
+    assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=1\0CpuTemperature=1\0GpuTemperature=1\0",path));
+    assert(!Config::load(path).temperatures);
     assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=0\0Interval=0\0Scale=0\0",path));
     copy = Config::load(path);
     assert(copy.mask==All && copy.scale==100 && copy.seconds==2);
     assert(WritePrivateProfileSectionW(L"StatBar",L"Metrics=7\0Interval=2\0",path));
-    assert(!Config::load(path).english);
+    copy = Config::load(path);
+    assert(!copy.english && !copy.temperatures);
     DeleteFileW(path);
 }
 void formatting() {
@@ -86,6 +99,7 @@ void hardware() {
     using namespace std::chrono;
     Metrics metrics;
     auto first = metrics.read({},All);
+    assert(std::isnan(first.cpuTemperature) && std::isnan(first.gpuTemperature));
     assert(std::isnan(first.cpu) && std::isnan(first.gpu) && std::isnan(first.diskRead)
            && std::isnan(first.download));
     for (int i=0;i<3;++i) {
@@ -100,7 +114,14 @@ void hardware() {
         for (auto rate:{s.download,s.upload,s.diskRead,s.diskWrite})
             assert(std::isnan(rate) || (std::isfinite(rate) && rate>=0));
     }
-    auto cpuOnly = metrics.read({},Cpu);
+    auto enabled = metrics.read({},All,Cpu|Gpu);
+    printf("Temperatures (C): CPU %.1f, GPU %.1f\n",enabled.cpuTemperature,enabled.gpuTemperature);
+    for (double value:{enabled.cpuTemperature,enabled.gpuTemperature})
+        assert(std::isnan(value) || (value>0 && value<=150));
+    auto disabled = metrics.read({},All);
+    assert(std::isnan(disabled.cpuTemperature) && std::isnan(disabled.gpuTemperature));
+    auto cpuOnly = metrics.read({},Cpu,Gpu);
+    assert(std::isnan(cpuOnly.cpuTemperature) && std::isnan(cpuOnly.gpuTemperature));
     assert(std::isnan(cpuOnly.gpu) && std::isnan(cpuOnly.download) && std::isnan(cpuOnly.diskWrite));
     auto none = metrics.read(L"missing-adapter",Net);
     assert(std::isnan(none.download) && std::isnan(none.cpu));
@@ -128,6 +149,7 @@ int main() {
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     sessionTransitions();
     placementStability();
+    temperatureTests();
     formatting();
     settings();
     layout();

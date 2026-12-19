@@ -20,7 +20,8 @@ void Worker::configure(const Config& cfg, int width, int height, bool paused) {
     std::lock_guard guard(lock);
     // Theme and work-area notifications often arrive in bursts. A layout
     // refresh with identical worker inputs must not discard an in-flight sample.
-    bool sameMetrics=request.config.mask==cfg.mask && request.config.adapter==cfg.adapter &&
+    bool sameMetrics=request.config.mask==cfg.mask && request.config.temperatures==cfg.temperatures &&
+                     request.config.adapter==cfg.adapter &&
                      request.config.seconds==cfg.seconds;
     if (!paused && !request.paused && sameMetrics && request.config.position==cfg.position &&
         request.width==width && request.height==height) {
@@ -107,7 +108,7 @@ void Worker::run() {
                 metrics=std::make_unique<Metrics>();
                 frame.discontinuity=true;
             }
-            frame.sample=metrics->read(cfg.adapter,cfg.mask);
+            frame.sample=metrics->read(cfg.adapter,cfg.mask,cfg.temperatures);
             frame.sampled=true;
             lastSample=now;
         }

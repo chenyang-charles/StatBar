@@ -13,7 +13,8 @@ enum Action {
     Network, Processor, GraphicsCard, Storage,
     OneSecond, TwoSeconds, FiveSeconds, TenSeconds,
     Small, Normal, Large, System, Light, Dark, Corner, Taskbar, Weather, Custom,
-    Bytes, Bits, Interface, Startup, ClickThrough, Fullscreen, TaskbarOptions, Language
+    Bytes, Bits, Interface, Startup, ClickThrough, Fullscreen, TaskbarOptions, Language,
+    CpuDegrees, GpuDegrees
 };
 struct Hit { Action action; RECT box; };
 struct Ui {

@@ -27,7 +27,7 @@ void fillHistory(Ui& ui) {
         auto write=(2+(18+noise()*27)*transfer+14*upload)*1e6;
         ui.samples.push_back({cpu,gpu,down,up,read,write});
     }
-    ui.samples.back()={38,24,24600000,1850000,8700000,32100000};
+    ui.samples.back()={38,24,24600000,1850000,8700000,32100000,57,43};
 }
 
 void capture(Ui& ui,const std::wstring& name,bool panel) {
@@ -58,7 +58,10 @@ void gallery() {
     fillHistory(ui);
     for (bool dark:{false,true}) {
         ui.dark=dark;
+        ui.config.temperatures=0;
         capture(ui,dark?L"bar-dark":L"bar-light",false);
+        ui.config.temperatures=Cpu|Gpu;
+        if (dark) capture(ui,L"bar-temperature",false);
         for (bool english:{false,true}) {
             ui.config.english=english;
             ui.adapterName=ui.config.tr(L"自动选择",L"Automatic");

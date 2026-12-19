@@ -1,5 +1,8 @@
 #include "metrics.h"
 #include <winsock2.h>
+#include "config.h"
+#include "cpu_temperature.h"
+#include "gpu_temperature.h"
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
 #include <objbase.h>
@@ -290,24 +293,31 @@ struct Metrics::State {
     Network network;
     Disks disks;
     std::unique_ptr<GpuSampler> gpu;
+    std::unique_ptr<GpuTemperature> gpuSensor;
 };
 
 Metrics::Metrics() : state(std::make_unique<State>()) {}
 Metrics::~Metrics() = default;
 
-Sample Metrics::read(const std::wstring& networkId, unsigned mask) {
+Sample Metrics::read(const std::wstring& networkId, unsigned mask, unsigned temperatures) {
     Sample sample;
     const auto now = Clock::now();
-    if (mask & 1) state->network.read(sample, networkId, now);
+    if (mask & Net) state->network.read(sample, networkId, now);
     else state->network = {};
-    if (mask & 2) state->cpu.read(sample);
+    if (mask & Cpu) state->cpu.read(sample);
     else state->cpu = {};
-    if (mask & 4) {
+    if (mask & Gpu) {
         if (!state->gpu) state->gpu = std::make_unique<GpuSampler>();
         state->gpu->read(sample, now);
     } else state->gpu.reset();
-    if (mask & 8) state->disks.read(sample, now);
+    if (mask & Disk) state->disks.read(sample, now);
     else state->disks = {};
+    temperatures &= mask;
+    if (temperatures&Cpu) sample.cpuTemperature=cpu_sensor::read();
+    if (temperatures&Gpu) {
+        if (!state->gpuSensor) state->gpuSensor=std::make_unique<GpuTemperature>();
+        sample.gpuTemperature=state->gpuSensor->read();
+    } else state->gpuSensor.reset();
     return sample;
 }
 

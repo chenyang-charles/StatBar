@@ -14,6 +14,7 @@ struct Sample {
     double cpu = missing, gpu = missing;
     double download = missing, upload = missing;
     double diskRead = missing, diskWrite = missing;
+    double cpuTemperature = missing, gpuTemperature = missing; // Celsius
 };
 
 struct Adapter {
@@ -25,7 +26,7 @@ public:
     Metrics();
     ~Metrics();
     // Called from one worker thread. Mask bits: network 1, CPU 2, GPU 4, disk 8.
-    Sample read(const std::wstring& networkId, unsigned mask);
+    Sample read(const std::wstring& networkId, unsigned mask, unsigned temperatures=0);
     static std::vector<Adapter> adapters();
 
 private:

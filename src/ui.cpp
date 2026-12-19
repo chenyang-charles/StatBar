@@ -47,6 +47,7 @@ struct TextCache {
 
 using Ink = unsigned long;
 constexpr int ChipWidth = 36;
+constexpr int TemperatureWidth = 48;
 constexpr int RateWidth = 81;
 Color color(Ink ink, BYTE alpha = 255) { return Color((ink & 0xffffff) | (Ink(alpha) << 24)); }
 
@@ -156,6 +157,13 @@ struct Canvas {
 struct Values {
     Rate rates[4];
     int cpuLevel = -2, gpuLevel = -2; // Disabled. -1 means no reading yet.
+    int cpuDegrees = -1, gpuDegrees = -1;
+    int degrees(bool cpu) const { return cpu?cpuDegrees:gpuDegrees; }
+    wstring temperature(bool cpu,bool compact=false) const {
+        int value=degrees(cpu);
+        if (value<0) return L"—";
+        return std::to_wstring(value)+(compact?L"°":L"°C");
+    }
     Values() = default;
     explicit Values(const Ui& ui) {
         const auto& s = ui.reading();
@@ -171,9 +179,13 @@ struct Values {
         auto level = [](double v) { return std::isfinite(v) && v>=0 ? int(std::lround(std::min(v,100.))) : -1; };
         if (mask & Cpu) cpuLevel = level(s.cpu);
         if (mask & Gpu) gpuLevel = level(s.gpu);
+        auto celsius=[](double t) {return t>0 && t<=150 ? int(std::lround(t)) : -1;};
+        if (ui.config.temperatures&Cpu) cpuDegrees=celsius(s.cpuTemperature);
+        if (ui.config.temperatures&Gpu) gpuDegrees=celsius(s.gpuTemperature);
     }
     bool operator==(const Values& other) const {
         if (cpuLevel!=other.cpuLevel || gpuLevel!=other.gpuLevel) return false;
+        if (cpuDegrees!=other.cpuDegrees || gpuDegrees!=other.gpuDegrees) return false;
         for (int i=0;i<4;++i)
             if (rates[i].number!=other.rates[i].number || rates[i].unit!=other.rates[i].unit) return false;
         return true;
@@ -184,6 +196,7 @@ struct Values {
 // width, shorten the unit before scaling the numbers. Never add a third row.
 void drawBar(Canvas& b,const Values& v,float width) {
     const auto mask = b.ui.config.mask;
+    const unsigned temperatures=b.ui.config.temperatures&mask;
     const auto& p = b.p;
     const int transfers = int(bool(mask&Net))+int(bool(mask&Disk));
     const int chips = int(bool(mask&Cpu))+int(bool(mask&Gpu));
@@ -193,7 +206,16 @@ void drawBar(Canvas& b,const Values& v,float width) {
     const float space = width-pad*2;
     float x=pad;
 
-    auto chip = [&](bool cpu,float cx,float cy,float radius) {
+    auto chip = [&](bool cpu,float left,float cy,float col,float radius) {
+        const bool show=(temperatures&(cpu?Cpu:Gpu)) && col>=23;
+        float cx=left+col/2;
+        if (show) {
+            radius=std::min(radius,col*.154f);
+            cx=left+radius+1.5f;
+            float tx=cx+radius+1;
+            b.text(v.temperature(cpu,col<43),tx,cy,col-(tx-left)-.5f,
+                   col<35?10.f:11.5f,v.degrees(cpu)<0?p.sub:p.fg,true,1,true);
+        }
         b.pie(cx,cy,radius,cpu?v.cpuLevel:v.gpuLevel,cpu?p.blue:p.green);
     };
     auto transfer = [&](bool net,float col) {
@@ -221,17 +243,18 @@ void drawBar(Canvas& b,const Values& v,float width) {
             b.text(unit,left+room-unitWidth,y+.6f,unitWidth,9.6f,p.sub,true,0,true);
         }
     };
-    if (transfers && space < transfers*35.f+chips*23.f) {
-        // Stack just the two pies in one column when Explorer takes more room.
+    if (transfers && space < transfers*(temperatures?36.f:35.f)+chips*(temperatures?28.f:23.f)) {
+        // Stack the two chips in one column when Explorer takes more room.
         const bool diskDots = transfers==2 && space < 68+(chips?15:0);
         const float dots = diskDots ? std::clamp(space-42.f,4.f,9.f) : 0;
-        const float slot = chips ? std::clamp(space-dots-(transfers-int(diskDots))*36.f,9.f,20.f) : 0;
+        const float slot = chips ? std::clamp(space-dots-(transfers-int(diskDots))*36.f,
+                                              9.f,temperatures?36.f:20.f) : 0;
         const float col = (space-slot-dots)/(transfers-int(diskDots));
         if (mask&Net) { transfer(true,col); x+=col; }
         if (chips) {
-            float cx=x+slot/2, r=std::min(slot/2-1.f,chips==2?6.4f:8.2f);
-            if (mask&Cpu) chip(true,cx,chips==2?12.5f:21.f,r);
-            if (mask&Gpu) chip(false,cx,chips==2?29.5f:21.f,r);
+            float r=std::min(slot/2-1.f,chips==2?6.4f:8.2f);
+            if (mask&Cpu) chip(true,x,chips==2?12.5f:21.f,slot,r);
+            if (mask&Gpu) chip(false,x,chips==2?29.5f:21.f,slot,r);
             x+=slot;
         }
         if (diskDots) {
@@ -247,16 +270,26 @@ void drawBar(Canvas& b,const Values& v,float width) {
     }
     const float chipCol = full ? float(ChipWidth) : transfers ?
                           std::clamp(space*.195f,23.f,float(ChipWidth)) : space/std::max(1,chips);
-    const float rateCol = (space-chips*chipCol)/std::max(1,transfers);
+    // Keep column widths independent of the current number of digits or
+    // sensor availability. Let narrower slots drop the C before the pie.
+    const int thermals=int(bool(temperatures&Cpu))+int(bool(temperatures&Gpu));
+    const float target=static_cast<float>((chips-thermals)*ChipWidth+thermals*TemperatureWidth);
+    float chipSpace=chips*chipCol;
+    if (temperatures) {
+        const float share=space*target/(target+transfers*RateWidth);
+        chipSpace=std::min(space-transfers*36.f,std::max(share,chips*36.f));
+    }
+    const float rateCol = (space-chipSpace)/std::max(1,transfers);
     for (unsigned flag=Net;flag<=Disk;flag<<=1) {
         if (!(mask&flag)) continue;
         const bool rates = flag==Net || flag==Disk;
-        const float col = rates?rateCol:chipCol;
+        const float col = rates?rateCol:temperatures ?
+            chipSpace*((temperatures&flag)?TemperatureWidth:ChipWidth)/target : chipCol;
         if (rates) transfer(flag==Net,col);
         else {
             bool cpu=flag==Cpu;
             b.text(cpu?L"CPU":L"GPU",x+1,11.3f,col-2,col<30?9.6f:10.5f,p.sub,true,1,true);
-            chip(cpu,x+col/2,28.5f,std::min(8.6f,col*.34f));
+            chip(cpu,x,28.5f,col,std::min(8.6f,col*.34f));
         }
         x+=col;
     }
@@ -359,6 +392,15 @@ void drawDetails(Canvas& b, const Values& v) {
             chart(b,top+42,net?&Sample::download:&Sample::diskRead,
                   net?&Sample::upload:&Sample::diskWrite,a,c);
         } else {
+            if (cfg.temperatures&flag) {
+                if (v.degrees(cpu)>=0) {
+                    Ink ink=cpu?p.blue:p.green;
+                    b.box(76,cy-11,62,22,6,ink,b.ui.dark?42:24);
+                    b.text(v.temperature(cpu),76,cy,62,13,ink,true,1,true);
+                } else {
+                    b.text(cfg.tr(L"暂无温度数据",L"Temperature unavailable"),76,cy,158,11.5f,p.sub,false,0,true);
+                }
+            }
             b.text(percent(cpu?v.cpuLevel:v.gpuLevel),230,cy,92,16,p.fg,true,2);
             chart(b,top+42,cpu?&Sample::cpu:&Sample::gpu,nullptr,cpu?p.blue:p.green,0);
         }
@@ -395,64 +437,71 @@ void drawSettings(Canvas& b) {
             ++i;
         }
     };
-    const wchar_t* names[] = {cfg.tr(L"网络",L"Network"),L"CPU",L"GPU",cfg.tr(L"磁盘",L"Disk")};
-    for (int i=0;i<4;++i) {
-        float x=18.f+i*78;
-        bool on = (cfg.mask & (1u<<i))!=0;
-        bool over=b.button(Action(Network+i),x,69,72,31);
-        b.box(x+1,70,70,29,6,on?p.blue:p.track,over?200:255);
+    auto choice = [&](Action action, float x, float y, float w, const wchar_t* name, bool on, float size) {
+        bool over=b.button(action,x,y,w,31);
+        b.box(x+1,y+1,w-2,29,6,on?p.blue:p.track,over?200:255);
         const auto ink = ui.dark ? 0x0e2544ul : 0xfffffful;
         if (on) {
-            b.line(x+11,84,x+14,87,ink,1.6f);
-            b.line(x+14,87,x+20,81,ink,1.6f);
+            b.line(x+11,y+15,x+14,y+18,ink,1.6f);
+            b.line(x+14,y+18,x+20,y+12,ink,1.6f);
         }
-        b.text(names[i],x+(on?18:0),84.5f,on?52.f:72.f,cfg.english&&i==0?11.f:12.5f,on?ink:p.sub,true,1,true);
-    }
-    label(126,cfg.tr(L"刷新间隔",L"Refresh interval"));
-    options(126,OneSecond,cfg.seconds==1?0:cfg.seconds==2?1:cfg.seconds==5?2:3,
+        b.text(name,x+(on?18:0),y+15.5f,on?w-20:w,size,on?ink:p.sub,true,1,true);
+    };
+    const wchar_t* names[] = {cfg.tr(L"网络",L"Network"),L"CPU",L"GPU",cfg.tr(L"磁盘",L"Disk")};
+    for (int i=0;i<4;++i)
+        choice(Action(Network+i),18.f+i*78,69,72,names[i],(cfg.mask&(1u<<i))!=0,cfg.english&&i==0?11.f:12.5f);
+    label(125,cfg.tr(L"温度 (°C)",L"Temperature (°C)"));
+    choice(CpuDegrees,125,110,98,L"CPU",(cfg.temperatures&Cpu)!=0,12.5f);
+    choice(GpuDegrees,227,110,98,L"GPU",(cfg.temperatures&Gpu)!=0,12.5f);
+    b.text(cfg.tr(L"CPU 需运行 Core Temp 或开启 HWiNFO 共享内存",
+                  L"CPU needs Core Temp or HWiNFO shared memory."),19,155,305,11.5f,p.sub,false,0,true);
+    label(186,cfg.tr(L"刷新间隔",L"Refresh interval"));
+    options(186,OneSecond,cfg.seconds==1?0:cfg.seconds==2?1:cfg.seconds==5?2:3,
             {cfg.tr(L"1 秒",L"1 s"),cfg.tr(L"2 秒",L"2 s"),cfg.tr(L"5 秒",L"5 s"),cfg.tr(L"10 秒",L"10 s")});
-    label(165,cfg.tr(L"网速单位",L"Network units"));
-    options(165,Bytes,cfg.bits,{cfg.tr(L"字节 B/s",L"Bytes (B/s)"),cfg.tr(L"比特 b/s",L"Bits (b/s)")});
-    label(204,cfg.tr(L"网络适配器",L"Adapter"));
-    bool over = b.button(Interface,126,189,198,30);
-    b.box(127,190,196,28,6,p.track);
-    b.text(ui.adapterName,137,204,157,12,over?p.blue:p.fg);
-    b.line(302,202,306,206,p.sub); b.line(306,206,310,202,p.sub);
-    b.line(18,231,324,231,p.div,.8f);
-    label(258,cfg.tr(L"显示大小",L"Size"));
-    options(258,Small,cfg.scale==90?0:cfg.scale==100?1:2,
+    label(225,cfg.tr(L"网速单位",L"Network units"));
+    options(225,Bytes,cfg.bits,{cfg.tr(L"字节 B/s",L"Bytes (B/s)"),cfg.tr(L"比特 b/s",L"Bits (b/s)")});
+    label(264,cfg.tr(L"网络适配器",L"Adapter"));
+    bool over = b.button(Interface,126,249,198,30);
+    b.box(127,250,196,28,6,p.track);
+    b.text(ui.adapterName,137,264,157,12,over?p.blue:p.fg);
+    b.line(302,262,306,266,p.sub); b.line(306,266,310,262,p.sub);
+    b.line(18,291,324,291,p.div,.8f);
+    label(318,cfg.tr(L"显示大小",L"Size"));
+    options(318,Small,cfg.scale==90?0:cfg.scale==100?1:2,
             {cfg.tr(L"紧凑",L"Small"),cfg.tr(L"标准",L"Default"),cfg.tr(L"放大",L"Large")});
-    label(297,cfg.tr(L"外观",L"Theme"));
-    options(297,System,int(cfg.theme),{cfg.tr(L"系统",L"System"),cfg.tr(L"浅色",L"Light"),cfg.tr(L"深色",L"Dark")});
-    label(336,cfg.tr(L"停靠位置",L"Position"));
-    options(336,Corner,cfg.position==Position::Weather?2:cfg.position==Position::Custom?-1:int(cfg.position),
+    label(357,cfg.tr(L"外观",L"Theme"));
+    options(357,System,int(cfg.theme),{cfg.tr(L"系统",L"System"),cfg.tr(L"浅色",L"Light"),cfg.tr(L"深色",L"Dark")});
+    label(396,cfg.tr(L"停靠位置",L"Position"));
+    options(396,Corner,cfg.position==Position::Weather?2:cfg.position==Position::Custom?-1:int(cfg.position),
             {cfg.tr(L"悬浮",L"Float"),cfg.tr(L"靠托盘",L"Tray"),cfg.tr(L"靠天气",L"Weather")});
     const wchar_t* hint = cfg.position==Position::Auto || cfg.position==Position::Weather ?
         (ui.inTaskbar ? cfg.tr(L"已停靠，宽度随可用空间调整",L"Fits the available taskbar space") :
                         cfg.tr(L"空间不足时自动移到右下角",L"Floats when space is limited")) :
         cfg.tr(L"按住状态栏拖动，可自定义位置",L"Drag the bar to reposition it");
-    b.text(hint,19,369,193,11.5f,p.sub);
-    bool sys = b.button(TaskbarOptions,216,355,108,28);
-    b.text(cfg.tr(L"系统任务栏设置",L"Taskbar settings"),216,369,106,11.5f,sys?p.fg:p.blue,false,2);
-    b.line(18,390,324,390,p.div,.8f);
+    b.text(hint,19,429,193,11.5f,p.sub);
+    bool sys = b.button(TaskbarOptions,216,415,108,28);
+    b.text(cfg.tr(L"系统任务栏设置",L"Taskbar settings"),216,429,106,11.5f,sys?p.fg:p.blue,false,2);
+    b.line(18,450,324,450,p.div,.8f);
     auto toggle = [&](float y,Action act,const wchar_t* title,bool on) {
         bool hot=b.button(act,16,y-16,310,32);
         b.text(title,19,y,245,12.7f,hot?p.blue:p.fg);
         b.box(287,y-10,36,20,10,on?p.blue:p.sub,on?255:130);
         b.dot(on?313.f:297.f,y,7,0xffffff);
     };
-    toggle(415,Fullscreen,cfg.tr(L"全屏时隐藏并暂停",L"Hide and pause in full screen"),cfg.hideFullscreen);
-    toggle(451,ClickThrough,cfg.tr(L"鼠标穿透（从托盘打开设置）",L"Click-through (use tray for settings)"),cfg.passThrough);
-    toggle(487,Startup,cfg.tr(L"登录 Windows 时启动",L"Start with Windows"),ui.startup);
+    toggle(475,Fullscreen,cfg.tr(L"全屏时隐藏并暂停",L"Hide and pause in full screen"),cfg.hideFullscreen);
+    toggle(511,ClickThrough,cfg.tr(L"鼠标穿透（从托盘打开设置）",L"Click-through (use tray for settings)"),cfg.passThrough);
+    toggle(547,Startup,cfg.tr(L"登录 Windows 时启动",L"Start with Windows"),ui.startup);
 }
 } // namespace
 
 int Ui::barWidth() const {
-    return 4 + ((config.mask & Net)?RateWidth:0) + ((config.mask & Cpu)?ChipWidth:0) +
-           ((config.mask & Gpu)?ChipWidth:0) + ((config.mask & Disk)?RateWidth:0);
+    auto width=[&](unsigned flag) {
+        return !(config.mask&flag) ? 0 : (config.temperatures&flag)?TemperatureWidth:ChipWidth;
+    };
+    return 4 + ((config.mask & Net)?RateWidth:0) + width(Cpu)+width(Gpu) + ((config.mask & Disk)?RateWidth:0);
 }
 int Ui::panelHeight() const {
-    if (settings) return 518;
+    if (settings) return 578;
     int rows = 0;
     for (unsigned flag=Net;flag<=Disk;flag<<=1) if (config.mask&flag) ++rows;
     return 102+93*rows;

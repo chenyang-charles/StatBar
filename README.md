@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">StatBar</h1>
 <p align="center">
-  Network speed, CPU, GPU and disk I/O on your Windows 11 taskbar.
+  Network speed, CPU, GPU, optional temperatures and disk I/O on your Windows 11 taskbar.
 </p>
 <p align="center">
   <a href="https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe"><strong>Download StatBar.exe</strong></a> ·
@@ -48,6 +48,19 @@ The release is unsigned. Compare the output of `Get-FileHash .\StatBar.exe -Algo
 
 The pies fill clockwise from the top. A dash means the counter is warming up or unavailable. Speeds use decimal prefixes. **B/s** means bytes per second and **b/s** means bits per second. Disk rates always use bytes. Hover over a condensed strip for full units. In very tight spaces the pies stack, and purple and orange dots show disk activity.
 
+## Show CPU and GPU temperatures
+
+In **Settings → Temperature (°C)**, select **CPU**, **GPU** or both. Each option adds a number beside the utilization pie and in the overview. The charts still show utilization. In a narrow gap, hover over the strip to see the full readings.
+
+<p align="center">
+  <img src="docs/images/bar-temperature.png" width="524" alt="Example strip with a 57°C CPU and a 43°C GPU">
+</p>
+
+- **GPU** uses the [Windows graphics driver reading](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata). StatBar prefers a discrete GPU when available. On multi-GPU PCs the busiest engine can be on a different adapter.
+- **CPU** needs a running sensor app. StatBar first checks [Core Temp](https://www.alcpu.com/CoreTemp/) for the hottest core. It can also read CPU Package or a supported CPU die sensor from [HWiNFO](https://www.hwinfo.com/) with **Shared Memory Support** enabled. [HWiNFO's free 64-bit edition](https://www.hwinfo.com/licenses/) turns sharing off after 12 hours. StatBar does not install or start either app.
+
+Both options default to off. Selecting one also shows the matching pie. Hiding the pie turns off its temperature. A dash means the sensor has no usable reading. StatBar checks enabled sensors at the normal refresh interval and stops checking them when paused. External sensor apps control their own sampling.
+
 ## Make it yours
 
 - **Pick the metrics.** Turn off any group to stop collecting it. Choose a 1, 2, 5 or 10 second interval. At the default interval you get roughly two minutes of history.
@@ -74,6 +87,7 @@ Settings are saved immediately in `%LOCALAPPDATA%\StatBar\settings.ini`. Quit fi
 | INI field | Values |
 | --- | --- |
 | `Metrics` | Add Network 1, CPU 2, GPU 4 and Disk 8. Use 15 for all four. |
+| `CpuTemperature`, `GpuTemperature` | 0 off (default), 1 on. Include the corresponding CPU or GPU in `Metrics`. |
 | `Interval` / `Scale` | Seconds 1, 2, 5, 10 / size 90, 100, 120 |
 | `Theme` | 0 system, 1 light, 2 dark |
 | `Position` | 0 floating corner, 1 tray, 2 custom, 3 weather |

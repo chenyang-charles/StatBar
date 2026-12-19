@@ -30,6 +30,8 @@ Config Config::load(const std::wstring& path) {
     };
     int mask = get(L"Metrics", All);
     if (mask >= 1 && mask <= All) c.mask = mask;
+    if ((c.mask&Cpu) && get(L"CpuTemperature",0)==1) c.temperatures |= Cpu;
+    if ((c.mask&Gpu) && get(L"GpuTemperature",0)==1) c.temperatures |= Gpu;
     int seconds = get(L"Interval", c.seconds);
     if (seconds == 1 || seconds == 2 || seconds == 5 || seconds == 10) c.seconds = seconds;
     int scale = get(L"Scale", c.scale);
@@ -53,9 +55,10 @@ bool Config::save(const std::wstring& path) const {
     wchar_t data[1024]{};
     int len = swprintf_s(data,
         L"Metrics=%u|Interval=%d|Scale=%d|Theme=%d|Position=%d|X=%d|Y=%d|"
-        L"Bits=%d|PassThrough=%d|HideFullscreen=%d|English=%d|Adapter=%s|",
+        L"Bits=%d|PassThrough=%d|HideFullscreen=%d|English=%d|Adapter=%s|"
+        L"CpuTemperature=%d|GpuTemperature=%d|",
         mask, seconds, scale, int(theme), int(position), x, y, bits, passThrough,
-        hideFullscreen, english, adapter.c_str());
+        hideFullscreen, english, adapter.c_str(), bool(temperatures&Cpu), bool(temperatures&Gpu));
     if (len <= 0) return false;
     std::replace(data, data + len, L'|', L'\0');
     return WritePrivateProfileSectionW(Section, data, path.c_str()) != FALSE;

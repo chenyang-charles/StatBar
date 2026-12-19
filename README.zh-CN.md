@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">StatBar</h1>
 <p align="center">
-  在 Windows 11 任务栏看网速、CPU、GPU 和磁盘读写。全屏时自动暂停。
+  在 Windows 11 任务栏看网速、CPU 和 GPU 使用率与温度、磁盘读写。全屏时自动暂停。
 </p>
 <p align="center">
   <a href="https://github.com/chenyang-charles/StatBar/releases/latest/download/StatBar.exe"><strong>下载 StatBar.exe</strong></a> ·
@@ -56,6 +56,19 @@
 
 速率使用十进制单位，K、M、G 分别按 1000 进位。网络默认按字节每秒，也可切到比特每秒。磁盘固定按字节每秒。首次采样或数据源不可用时显示「—」。扇形从正上方顺时针填充，单击可查看具体百分比。空间不足时，CPU、GPU 扇形上下排列。极窄时，紫色和橙色圆点表示磁盘读写活动，悬停可展开完整读数。
 
+## 显示 CPU 和 GPU 温度
+
+右键状态栏，进入 **设置 → 温度 (°C)**，分别勾选 **CPU** 或 **GPU**。温度显示在扇形旁和详情页中，曲线仍表示使用率。任务栏太窄时，悬停可查看完整读数。
+
+<p align="center">
+  <img src="docs/images/bar-temperature.png" width="524" alt="示例数据，CPU 57°C，GPU 43°C">
+</p>
+
+- **GPU** 直接读取 [Windows 显卡驱动提供的温度](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata)，优先选择支持温度的独立显卡。多显卡电脑上，最忙的 GPU 引擎可能在另一张卡上。
+- **CPU** 需要运行传感器软件。StatBar 优先显示 [Core Temp](https://www.alcpu.com/CoreTemp/) 中最热核心的温度。也可以在 [HWiNFO](https://www.hwinfo.com/) 中开启 **Shared Memory Support**，读取 CPU 封装或芯片温度。[HWiNFO 64 位免费版](https://www.hwinfo.com/licenses/) 运行 12 小时后需重新开启共享。StatBar 不会安装或启动这些软件。
+
+两个选项默认关闭。开启温度会同时显示对应的扇形，关闭扇形也会关闭对应温度。没有可用读数时显示「—」。StatBar 按原刷新间隔读取已启用的传感器，暂停时停止读取。外部传感器软件按自己的设置运行。
+
 ## 布局与资源
 
 StatBar 在任务栏空白区域上方绘制透明窗口。打开开始菜单时，StatBar 会在任务栏内临时显示相同的读数，鼠标可以穿透这层显示。菜单关闭动画结束后，临时窗口会短暂保留在隐藏状态，方便连续按 Windows 键时复用。StatBar 不向 Explorer 注入代码，不会自行修改 Windows 图标对齐方式，也不会给自己预留固定位置。
@@ -80,6 +93,7 @@ StatBar 在任务栏空白区域上方绘制透明窗口。打开开始菜单时
 | 键 | 可用值 |
 | --- | --- |
 | Metrics | 网络 1、CPU 2、GPU 4、磁盘 8，取所选项之和。全部为 15 |
+| CpuTemperature、GpuTemperature | 独立控制 CPU、GPU 温度。默认 0 关，1 开。Metrics 需包含对应项 |
 | Interval | 1、2、5 或 10 秒 |
 | Scale | 90、100 或 120 |
 | Theme | 0 跟随系统，1 浅色，2 深色 |

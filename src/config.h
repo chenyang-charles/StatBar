@@ -10,6 +10,11 @@ enum class Theme { System, Light, Dark };
 
 struct Config {
     unsigned mask = All;
+    unsigned temperatures = 0; // Optional readings on the CPU and GPU chips.
+    void toggleTemperature(unsigned chip) {
+        temperatures ^= chip;
+        mask |= temperatures;
+    }
     int seconds = 2;
     int scale = 100;
     Theme theme = Theme::System;

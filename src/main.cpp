@@ -186,6 +186,9 @@ class App {
         ui.inTaskbar = place.inTaskbar;
         if (frame.discontinuity) {
             ui.samples.clear();
+            // Temperature is instantaneous, even before the first rate sample.
+            ui.preview.cpuTemperature=frame.sample.cpuTemperature;
+            ui.preview.gpuTemperature=frame.sample.gpuTemperature;
             warming=true;
             scheduleSample(1000);
         }
@@ -372,6 +375,7 @@ class App {
             unsigned mask = cfg.mask ^ (1u<<(a-Network));
             if (!mask) { MessageBeep(MB_OK); return; }
             cfg.mask = mask;
+            cfg.temperatures &= mask;
         } else if (a>=OneSecond && a<=TenSeconds) {
             constexpr int intervals[]{1,2,5,10};
             cfg.seconds = intervals[a-OneSecond];
@@ -381,6 +385,8 @@ class App {
         } else if (a>=System && a<=Dark) {
             cfg.theme = Theme(a-System);
         } else switch (a) {
+        case CpuDegrees: cfg.toggleTemperature(Cpu); break;
+        case GpuDegrees: cfg.toggleTemperature(Gpu); break;
         case Settings: showPanel(true); return;
         case Details: showPanel(false); return;
         case Close: closePanel(); return;
