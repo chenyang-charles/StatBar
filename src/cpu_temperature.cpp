@@ -1,5 +1,6 @@
 #include "cpu_temperature.h"
 #include <windows.h>
+#include <perflib.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -104,7 +105,8 @@ double hwinfo(const void* data,size_t bytes,std::int64_t now) {
     return std::isfinite(package)?package:die;
 }
 
-double read() {
+namespace {
+double sharedReading(bool& busy) {
     double value=mapped(L"CoreTempMappingObjectEx",true);
     if (!std::isfinite(value)) value=mapped(L"CoreTempMappingObject",true);
     if (std::isfinite(value)) return value;
@@ -112,11 +114,112 @@ double read() {
     HANDLE mutex=OpenMutexW(SYNCHRONIZE,FALSE,L"Global\\HWiNFO_SM2_MUTEX");
     if (!mutex) return Missing;
     DWORD wait=WaitForSingleObject(mutex,5);
+    busy=wait==WAIT_TIMEOUT;
     if (wait==WAIT_OBJECT_0 || wait==WAIT_ABANDONED) {
         if (wait==WAIT_OBJECT_0) value=mapped(L"Global\\HWiNFO_SENS_SM2",false);
         ReleaseMutex(mutex);
     }
     CloseHandle(mutex);
     return value;
+}
+
+bool cpuLabel(std::wstring_view name) {
+    // ACPI names are platform-specific. Only accept an explicit CPU label
+    // on the zone itself. A path through a CPU device is not enough.
+    const auto dot=name.find_last_of(L".\\");
+    if (dot!=name.npos) name.remove_prefix(dot+1);
+    return name==L"CPU" || name==L"CPU_" || name==L"CPUZ" || name==L"TCPU" || name==L"CPUT" ||
+           (name.size()==4 && name.substr(0,3)==L"CPU" && name[3]>=L'0' && name[3]<=L'9');
+}
+
+HANDLE openZone() {
+    // Windows Thermal Zone Information, counter 3 = High Precision
+    // Temperature (tenths of a kelvin). The ID is language independent.
+    constexpr GUID thermal{0x52bc5412,0xdac2,0x449c,{0x8b,0xc2,0x96,0x44,0x38,0x88,0xfe,0x6b}};
+    struct { PERF_COUNTER_IDENTIFIER id; wchar_t name[4]; } spec{
+        {thermal,0,sizeof(spec),3,PERF_WILDCARD_COUNTER,0,0},L"*"};
+    HANDLE query=nullptr;
+    if (PerfOpenQueryHandle(nullptr,&query)) return nullptr;
+    if (!PerfAddCounters(query,&spec.id,sizeof(spec)) && !spec.id.Status) return query;
+    PerfCloseQueryHandle(query);
+    return nullptr;
+}
+}
+
+double windowsZone(const void* data,size_t bytes,bool& noCpuZone) {
+    noCpuZone=false;
+    constexpr size_t head=sizeof(PERF_DATA_HEADER)+sizeof(PERF_COUNTER_HEADER);
+    if (!data || bytes<head+sizeof(PERF_MULTI_INSTANCES)) return Missing;
+    auto p=static_cast<const unsigned char*>(data);
+    auto header=field<PERF_DATA_HEADER>(p,0);
+    auto counter=field<PERF_COUNTER_HEADER>(p,sizeof(header));
+    if (header.dwNumCounters!=1 || counter.dwStatus || counter.dwType!=PERF_MULTIPLE_INSTANCES)
+        return Missing;
+    auto list=field<PERF_MULTI_INSTANCES>(p,head);
+    size_t pos=head+sizeof(list);
+    double result=Missing;
+    bool matched=false;
+    for (DWORD i=0;i<list.dwInstances;++i) {
+        if (bytes-pos<sizeof(PERF_INSTANCE_HEADER)) return Missing;
+        auto instance=field<PERF_INSTANCE_HEADER>(p,pos);
+        if (instance.Size<sizeof(instance)+sizeof(wchar_t) || instance.Size>bytes-pos ||
+            instance.Size%sizeof(wchar_t)) return Missing;
+        auto text=reinterpret_cast<const wchar_t*>(p+pos+sizeof(instance));
+        size_t limit=(instance.Size-sizeof(instance))/sizeof(wchar_t);
+        size_t length=wcsnlen_s(text,limit);
+        if (length==limit) return Missing;
+        pos+=instance.Size;
+        if (bytes-pos<sizeof(PERF_COUNTER_DATA)) return Missing;
+        auto value=field<PERF_COUNTER_DATA>(p,pos);
+        if (value.dwDataSize!=sizeof(DWORD) || value.dwSize<sizeof(value)+sizeof(DWORD) ||
+            value.dwSize>bytes-pos || value.dwSize%sizeof(wchar_t)) return Missing;
+        if (cpuLabel({text,length})) {
+            matched=true;
+            hottest(result,field<DWORD>(p,pos+sizeof(value))*.1-273.15);
+        }
+        pos+=value.dwSize;
+    }
+    noCpuZone=list.dwInstances!=0 && !matched;
+    return result;
+}
+
+Reader::~Reader() { close(); }
+void Reader::close() {
+    if (query) PerfCloseQueryHandle(query);
+    query=nullptr;
+}
+
+double Reader::read(bool& isZone) {
+    isZone=false;
+    const auto now=GetTickCount64();
+    // Prefer real core/package sensors. Don't reopen three absent objects on
+    // every tick, and don't treat a busy publisher as a missing one.
+    if (now>=checkSharedAt) {
+        bool busy=false;
+        double t=sharedReading(busy);
+        if (std::isfinite(t)) {
+            close();
+            return t;
+        }
+        if (!busy) checkSharedAt=now+30000;
+    }
+    if (now<checkZoneAt) return Missing;
+    if (!query) query=openZone();
+    alignas(PERF_DATA_HEADER) BYTE data[4096];
+    DWORD size=0;
+    bool noCpuZone=false;
+    if (query && !PerfQueryCounterData(query,reinterpret_cast<PERF_DATA_HEADER*>(data),
+                                       sizeof(data),&size) && size<=sizeof(data)) {
+        double t=windowsZone(data,size,noCpuZone);
+        if (std::isfinite(t)) {
+            isZone=true;
+            return t;
+        }
+    }
+    close();
+    // Firmware zone names are fixed. Recheck a confirmed absence only on
+    // resume or re-enabling, but allow transient counter errors to recover.
+    checkZoneAt=noCpuZone ? UINT64_MAX : now+30000;
+    return Missing;
 }
 } // namespace statbar::cpu_sensor

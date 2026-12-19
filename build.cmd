@@ -19,7 +19,7 @@ echo Built "%CD%\StatBar.exe"
 exit /b 0
 
 :tests
-cl %flags% tests\test.cpp src\config.cpp src\metrics.cpp src\cpu_temperature.cpp src\gpu_temperature.cpp src\placement.cpp src\visibility.cpp /Febuild\test.exe /link /LTCG /OPT:REF /OPT:ICF user32.lib advapi32.lib shell32.lib ole32.lib || exit /b 1
+cl %flags% tests\test.cpp tests\render.cpp src\config.cpp src\metrics.cpp src\cpu_temperature.cpp src\gpu_temperature.cpp src\placement.cpp src\visibility.cpp /Febuild\test.exe /link /LTCG /OPT:REF /OPT:ICF user32.lib gdi32.lib gdiplus.lib advapi32.lib shell32.lib ole32.lib || exit /b 1
 build\test.exe
 exit /b %ERRORLEVEL%
 

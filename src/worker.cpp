@@ -91,6 +91,7 @@ void Worker::run() {
         }
         const bool automatic = cfg.position==Position::Auto || cfg.position==Position::Weather;
         if (automatic && !com) com=SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED));
+        if (!automatic && com) { CoUninitialize(); com=false; }
         Frame frame;
         frame.placement=findPlacement(current.width,current.height,automatic && com,cfg.position==Position::Weather);
         {

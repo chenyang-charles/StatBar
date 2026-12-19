@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cwchar>
+#include <optional>
 #include <string_view>
 
 #pragma comment(lib, "advapi32.lib")
@@ -191,6 +192,7 @@ struct GpuSampler {
     std::vector<Reading> previous, current;
     std::vector<Engine> engines;
     Clock::time_point retry{}, stamp{};
+    unsigned smallSnapshots = 0;
 
     ~GpuSampler() { close(); }
     void close() {
@@ -198,6 +200,18 @@ struct GpuSampler {
         query = nullptr;
         stamp = {};
         previous.clear();
+    }
+
+    // Return temporary peaks to the allocator, keeping the latest baseline.
+    // Call only after consuming engine keys, which point into the byte buffer.
+    void trim(size_t bytes) {
+        engines.clear();
+        engines.shrink_to_fit();
+        data = std::vector<BYTE>(bytes);
+        current.clear();
+        current.shrink_to_fit();
+        previous.shrink_to_fit();
+        smallSnapshots = 0;
     }
 
     bool open() {
@@ -215,16 +229,15 @@ struct GpuSampler {
         return true;
     }
 
-    bool snapshot() {
-        DWORD size;
+    bool snapshot(DWORD& size) {
         auto rc = PerfQueryCounterData(query, reinterpret_cast<PERF_DATA_HEADER*>(data.data()),
                                        static_cast<DWORD>(data.size()), &size);
         if (rc == ERROR_NOT_ENOUGH_MEMORY && size && size <= 16 * 1024 * 1024) {
-            data.resize(size + size / 4);
+            data = std::vector<BYTE>(size + size / 4);
             rc = PerfQueryCounterData(query, reinterpret_cast<PERF_DATA_HEADER*>(data.data()),
                                       static_cast<DWORD>(data.size()), &size);
         }
-        if (rc || size < sizeof(PERF_DATA_HEADER) + sizeof(PERF_COUNTER_HEADER) +
+        if (rc || size > data.size() || size < sizeof(PERF_DATA_HEADER) + sizeof(PERF_COUNTER_HEADER) +
                          sizeof(PERF_MULTI_INSTANCES)) return false;
         auto header = reinterpret_cast<const PERF_DATA_HEADER*>(data.data());
         auto counter = reinterpret_cast<const PERF_COUNTER_HEADER*>(header + 1);
@@ -233,8 +246,11 @@ struct GpuSampler {
         auto list = reinterpret_cast<const PERF_MULTI_INSTANCES*>(counter + 1);
         auto p = reinterpret_cast<const BYTE*>(list + 1);
         const BYTE* end = data.data() + size;
-        current.clear();
+        constexpr auto record = sizeof(PERF_INSTANCE_HEADER) + sizeof(PERF_COUNTER_DATA) + sizeof(ULONGLONG);
+        if (list->dwInstances > size_t(end - p)/record) return false;
+        current.resize(list->dwInstances);
         engines.clear();
+        bool descending = true;
         for (DWORD i = 0; i < list->dwInstances; ++i) {
             if (size_t(end - p) < sizeof(PERF_INSTANCE_HEADER)) return false;
             auto instance = reinterpret_cast<const PERF_INSTANCE_HEADER*>(p);
@@ -247,10 +263,14 @@ struct GpuSampler {
             p += value->dwSize;
             ULONGLONG time = *reinterpret_cast<const ULONGLONG*>(value + 1);
             ULONG id = instance->InstanceId;
-            current.push_back({id, time});
+            // PerfLib commonly returns descending IDs in stable positions.
+            // Preserve zero baselines and fall back to ID lookup during churn.
+            if (i && current[i-1].id < id) descending = false;
+            current[i] = {id, time};
             if (!time) continue;
-            auto old = std::lower_bound(previous.begin(), previous.end(), id,
-                [](const Reading& r, ULONG key) { return r.id < key; });
+            auto old = i < previous.size() && previous[i].id == id ? previous.begin() + i :
+                std::lower_bound(previous.begin(), previous.end(), id,
+                    [](const Reading& r, ULONG key) { return r.id > key; });
             if (old == previous.end() || old->id != id || old->time >= time) continue;
             std::wstring_view name(reinterpret_cast<const wchar_t*>(instance + 1),
                                    (instance->Size - sizeof(*instance)) / sizeof(wchar_t));
@@ -263,17 +283,21 @@ struct GpuSampler {
             if (engine == engines.end()) engines.push_back({key, time - old->time});
             else engine->delta += time - old->time;
         }
-        std::sort(current.begin(), current.end(), [](const Reading& a, const Reading& b) {
-            return a.id < b.id;
-        });
+        if (!descending) {
+            auto higher = [](const Reading& a, const Reading& b) { return a.id > b.id; };
+            if (std::is_sorted(current.rbegin(), current.rend(), higher)) std::reverse(current.begin(), current.end());
+            else std::sort(current.begin(), current.end(), higher);
+        }
         previous.swap(current);
         return !previous.empty();
     }
 
     void read(Sample& sample, Clock::time_point now) {
         if (now < retry) return;
-        if ((!query && !open()) || !snapshot()) {
+        DWORD size = 0;
+        if ((!query && !open()) || !snapshot(size)) {
             close();
+            trim(0);
             retry = now + 10s;
             return;
         }
@@ -284,6 +308,10 @@ struct GpuSampler {
             sample.gpu = std::min(100.0, double(busiest) / (100000.0 * seconds));
         }
         stamp = now;
+        // Avoid reallocating when a few GPU clients come and go.
+        constexpr DWORD minimum = 16 * 1024;
+        if (data.size() <= minimum || size >= data.size()/2) smallSnapshots = 0;
+        else if (++smallSnapshots == 16) trim(std::max(minimum, size + size/4));
     }
 };
 } // namespace
@@ -293,7 +321,8 @@ struct Metrics::State {
     Network network;
     Disks disks;
     std::unique_ptr<GpuSampler> gpu;
-    std::unique_ptr<GpuTemperature> gpuSensor;
+    std::optional<cpu_sensor::Reader> cpuSensor;
+    std::optional<GpuTemperature> gpuSensor;
 };
 
 Metrics::Metrics() : state(std::make_unique<State>()) {}
@@ -313,9 +342,12 @@ Sample Metrics::read(const std::wstring& networkId, unsigned mask, unsigned temp
     if (mask & Disk) state->disks.read(sample, now);
     else state->disks = {};
     temperatures &= mask;
-    if (temperatures&Cpu) sample.cpuTemperature=cpu_sensor::read();
+    if (temperatures&Cpu) {
+        if (!state->cpuSensor) state->cpuSensor.emplace();
+        sample.cpuTemperature=state->cpuSensor->read(sample.cpuZone);
+    } else state->cpuSensor.reset();
     if (temperatures&Gpu) {
-        if (!state->gpuSensor) state->gpuSensor=std::make_unique<GpuTemperature>();
+        if (!state->gpuSensor) state->gpuSensor.emplace();
         sample.gpuTemperature=state->gpuSensor->read();
     } else state->gpuSensor.reset();
     return sample;

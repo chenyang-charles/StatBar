@@ -1,12 +1,59 @@
 #pragma once
 #include "../src/cpu_temperature.h"
+#include <perflib.h>
 #include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
+inline void windowsTemperatureTests() {
+    using statbar::cpu_sensor::windowsZone;
+    struct Entry {
+        PERF_INSTANCE_HEADER instance;
+        wchar_t name[24];
+        PERF_COUNTER_DATA value;
+        DWORD raw, padding;
+    };
+    struct Snapshot {
+        PERF_DATA_HEADER header;
+        PERF_COUNTER_HEADER counter;
+        PERF_MULTI_INSTANCES instances;
+        Entry zones[3];
+    } data{};
+    data.header.dwNumCounters=1;
+    data.counter.dwType=PERF_MULTIPLE_INSTANCES;
+    data.instances.dwInstances=3;
+    for (auto& item:data.zones) {
+        item.instance.Size=offsetof(Entry,value);
+        item.value.dwSize=sizeof(Entry)-offsetof(Entry,value);
+        item.value.dwDataSize=sizeof(DWORD);
+    }
+    bool noCpuZone=false;
+    auto read=[&]{return windowsZone(&data,sizeof(data),noCpuZone);};
+    wcscpy_s(data.zones[0].name,L"\\_TZ.TZ00");
+    data.zones[0].raw=3010;
+    wcscpy_s(data.zones[1].name,L"\\_SB.CPU0.TZ01");
+    data.zones[1].raw=3600;
+    wcscpy_s(data.zones[2].name,L"\\_TZ.GPUZ");
+    data.zones[2].raw=3450;
+    assert(std::isnan(read()) && noCpuZone); // Generic, parent-only and GPU labels.
+    wcscpy_s(data.zones[2].name,L"\\_TZ.CPUZ");
+    assert(std::abs(read()-71.85)<.001 && !noCpuZone);
+    wcscpy_s(data.zones[1].name,L"\\_TZ.CPU0");
+    assert(std::abs(read()-86.85)<.001);
+    data.zones[1].raw=0;
+    data.zones[2].raw=9999;
+    assert(std::isnan(read()) && !noCpuZone);
+    data.zones[2].raw=3300;
+    assert(std::isnan(windowsZone(&data,sizeof(data)-1,noCpuZone)) && !noCpuZone);
+    data.zones[2].instance.Size=0xffffffff;
+    assert(std::isnan(read()));
+    puts("Windows CPU zone labels, decikelvin conversion and malformed data passed.");
+}
+
 inline void temperatureTests() {
+    windowsTemperatureTests();
     using namespace statbar::cpu_sensor;
     // Construct the publishers' packed records without opening any mappings.
     auto put=[](auto& data,size_t offset,const auto& value) {

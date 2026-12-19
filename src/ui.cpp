@@ -66,13 +66,23 @@ struct Canvas {
     float scale;
     TextCache& cache;
 
-    Canvas(Bitmap& image, Ui& model, float s, TextCache& resources, bool transparent)
+    Canvas(Bitmap& image, Ui& model, float s, TextCache& resources, bool transparent, bool reuse=false)
         : g(&image), p(model.dark ? night : day), ui(model), scale(s), cache(resources) {
         // A single alpha step keeps empty spaces on the taskbar clickable.
-        g.Clear(transparent ? color(p.bg,1) : Color(0,0,0,0));
+        if (!reuse) g.Clear(transparent ? color(p.bg,1) : Color(0,0,0,0));
         g.ScaleTransform(s, s);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    }
+    void clearColumn(float x,float w,float y=0) {
+        // Replace these pixels in the existing transparent DIB. A blended
+        // background would leave remnants of the previous text behind.
+        g.SetCompositingMode(CompositingModeSourceCopy);
+        g.SetSmoothingMode(SmoothingModeNone);
+        SolidBrush background(color(p.bg,1));
+        g.FillRectangle(&background,x,y,w,BarHeight-y);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetCompositingMode(CompositingModeSourceOver);
     }
     void box(float x, float y, float w, float h, float radius, Ink c, BYTE a = 255) {
         if (w <= 0 || h <= 0) return;
@@ -158,6 +168,7 @@ struct Values {
     Rate rates[4];
     int cpuLevel = -2, gpuLevel = -2; // Disabled. -1 means no reading yet.
     int cpuDegrees = -1, gpuDegrees = -1;
+    bool cpuZone=false;
     int degrees(bool cpu) const { return cpu?cpuDegrees:gpuDegrees; }
     wstring temperature(bool cpu,bool compact=false) const {
         int value=degrees(cpu);
@@ -180,21 +191,28 @@ struct Values {
         if (mask & Cpu) cpuLevel = level(s.cpu);
         if (mask & Gpu) gpuLevel = level(s.gpu);
         auto celsius=[](double t) {return t>0 && t<=150 ? int(std::lround(t)) : -1;};
-        if (ui.config.temperatures&Cpu) cpuDegrees=celsius(s.cpuTemperature);
+        if (ui.config.temperatures&Cpu) {
+            cpuDegrees=celsius(s.cpuTemperature);
+            cpuZone=s.cpuZone && cpuDegrees>=0;
+        }
         if (ui.config.temperatures&Gpu) gpuDegrees=celsius(s.gpuTemperature);
     }
-    bool operator==(const Values& other) const {
-        if (cpuLevel!=other.cpuLevel || gpuLevel!=other.gpuLevel) return false;
-        if (cpuDegrees!=other.cpuDegrees || gpuDegrees!=other.gpuDegrees) return false;
-        for (int i=0;i<4;++i)
+    bool same(const Values& other,unsigned metric) const {
+        if (metric==Cpu) return cpuLevel==other.cpuLevel && cpuDegrees==other.cpuDegrees && cpuZone==other.cpuZone;
+        if (metric==Gpu) return gpuLevel==other.gpuLevel && gpuDegrees==other.gpuDegrees;
+        const int first=metric==Net?0:2;
+        for (int i=first;i<first+2;++i)
             if (rates[i].number!=other.rates[i].number || rates[i].unit!=other.rates[i].unit) return false;
         return true;
+    }
+    bool operator==(const Values& other) const {
+        return same(other,Cpu) && same(other,Gpu) && same(other,Net) && same(other,Disk);
     }
 };
 
 // One layout for the taskbar, hover strip and floating window. At a narrow
 // width, shorten the unit before scaling the numbers. Never add a third row.
-void drawBar(Canvas& b,const Values& v,float width) {
+void drawBar(Canvas& b,const Values& v,float width,const Values* last=nullptr) {
     const auto mask = b.ui.config.mask;
     const unsigned temperatures=b.ui.config.temperatures&mask;
     const auto& p = b.p;
@@ -244,6 +262,7 @@ void drawBar(Canvas& b,const Values& v,float width) {
         }
     };
     if (transfers && space < transfers*(temperatures?36.f:35.f)+chips*(temperatures?28.f:23.f)) {
+        if (last) b.g.Clear(color(p.bg,1));
         // Stack the two chips in one column when Explorer takes more room.
         const bool diskDots = transfers==2 && space < 68+(chips?15:0);
         const float dots = diskDots ? std::clamp(space-42.f,4.f,9.f) : 0;
@@ -285,10 +304,14 @@ void drawBar(Canvas& b,const Values& v,float width) {
         const bool rates = flag==Net || flag==Disk;
         const float col = rates?rateCol:temperatures ?
             chipSpace*((temperatures&flag)?TemperatureWidth:ChipWidth)/target : chipCol;
+        if (last && v.same(*last,flag)) {x+=col; continue;}
+        const bool keepLabel=last && !rates && (flag==Gpu || v.cpuZone==last->cpuZone);
+        if (last) b.clearColumn(x,col,keepLabel?19.f:0.f);
         if (rates) transfer(flag==Net,col);
         else {
             bool cpu=flag==Cpu;
-            b.text(cpu?L"CPU":L"GPU",x+1,11.3f,col-2,col<30?9.6f:10.5f,p.sub,true,1,true);
+            const wchar_t* label=cpu && v.cpuZone ? b.ui.config.tr(L"CPU 区",L"CPU zone") : cpu?L"CPU":L"GPU";
+            if (!keepLabel) b.text(label,x+1,11.3f,col-2,col<30?9.6f:10.5f,p.sub,true,1,true);
             chip(cpu,x,28.5f,col,std::min(8.6f,col*.34f));
         }
         x+=col;
@@ -397,8 +420,11 @@ void drawDetails(Canvas& b, const Values& v) {
                     Ink ink=cpu?p.blue:p.green;
                     b.box(76,cy-11,62,22,6,ink,b.ui.dark?42:24);
                     b.text(v.temperature(cpu),76,cy,62,13,ink,true,1,true);
+                    if (cpu && v.cpuZone) b.text(cfg.tr(L"CPU 热区",L"CPU zone"),146,cy,88,11.5f,p.sub);
                 } else {
-                    b.text(cfg.tr(L"暂无温度数据",L"Temperature unavailable"),76,cy,158,11.5f,p.sub,false,0,true);
+                    const auto reason=cpu ? cfg.tr(L"未检测到 CPU 传感器或热区",L"No CPU sensor or zone")
+                                          : cfg.tr(L"暂无温度数据",L"Temperature unavailable");
+                    b.text(reason,76,cy,158,11.5f,p.sub,false,0,true);
                 }
             }
             b.text(percent(cpu?v.cpuLevel:v.gpuLevel),230,cy,92,16,p.fg,true,2);
@@ -453,8 +479,8 @@ void drawSettings(Canvas& b) {
     label(125,cfg.tr(L"温度 (°C)",L"Temperature (°C)"));
     choice(CpuDegrees,125,110,98,L"CPU",(cfg.temperatures&Cpu)!=0,12.5f);
     choice(GpuDegrees,227,110,98,L"GPU",(cfg.temperatures&Gpu)!=0,12.5f);
-    b.text(cfg.tr(L"CPU 需运行 Core Temp 或开启 HWiNFO 共享内存",
-                  L"CPU needs Core Temp or HWiNFO shared memory."),19,155,305,11.5f,p.sub,false,0,true);
+    b.text(cfg.tr(L"支持 Windows CPU 热区、Core Temp 和 HWiNFO",
+                  L"Supports Windows CPU zones, Core Temp and HWiNFO."),19,155,305,11.5f,p.sub,false,0,true);
     label(186,cfg.tr(L"刷新间隔",L"Refresh interval"));
     options(186,OneSecond,cfg.seconds==1?0:cfg.seconds==2?1:cfg.seconds==5?2:3,
             {cfg.tr(L"1 秒",L"1 s"),cfg.tr(L"2 秒",L"2 s"),cfg.tr(L"5 秒",L"5 s"),cfg.tr(L"10 秒",L"10 s")});
@@ -551,13 +577,14 @@ bool Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool fo
                    int compactWidth,bool docked) {
     int w = panel?PanelWidth:compactWidth?compactWidth:ui.barWidth(), h = panel?ui.panelHeight():BarHeight;
     if (!resize(int(std::ceil(w*scale)),int(std::ceil(h*scale)))) return false;
-    if (!cache) cache = std::make_unique<Cache>();
+    if (!cache) { cache = std::make_unique<Cache>(); force=true; }
     Values v = panel && ui.settings ? Values{} : Values(ui);
     if (!panel && !force && cache->last==v) return true;
     const bool transparent = !panel && docked && ui.config.theme==Theme::System;
     {
         Gdiplus::Bitmap buffer(width,height,width*4,PixelFormat32bppPARGB,static_cast<BYTE*>(pixels));
-        Canvas canvas(buffer,ui,scale,cache->text,transparent);
+        const bool reuse=transparent && !force;
+        Canvas canvas(buffer,ui,scale,cache->text,transparent,reuse);
         if (panel) {
             ui.hits.clear();
             canvas.frame(float(w),float(h),14);
@@ -566,7 +593,7 @@ bool Surface::draw(HWND window,int x,int y,float scale,Ui& ui,bool panel,bool fo
             else drawDetails(canvas,v);
         } else {
             if (!transparent) canvas.frame(float(w),BarHeight,9);
-            drawBar(canvas,v,float(w));
+            drawBar(canvas,v,float(w),reuse?&cache->last:nullptr);
         }
     }
     POINT dest{x,y};

@@ -15,6 +15,7 @@ struct Sample {
     double download = missing, upload = missing;
     double diskRead = missing, diskWrite = missing;
     double cpuTemperature = missing, gpuTemperature = missing; // Celsius
+    bool cpuZone = false; // Firmware zone, distinct from a core or package sensor.
 };
 
 struct Adapter {

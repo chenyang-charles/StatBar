@@ -188,6 +188,7 @@ class App {
             ui.samples.clear();
             // Temperature is instantaneous, even before the first rate sample.
             ui.preview.cpuTemperature=frame.sample.cpuTemperature;
+            ui.preview.cpuZone=frame.sample.cpuZone;
             ui.preview.gpuTemperature=frame.sample.gpuTemperature;
             warming=true;
             scheduleSample(1000);
@@ -350,9 +351,14 @@ class App {
             AppendMenuW(menu,MF_STRING|(a.id==cfg.adapter?MF_CHECKED:0),i++,name.c_str());
         }
         inMenu = true;
+        POINT anchor=panelPoint;
+        for (const auto& hit:ui.hits) if (hit.action==Interface) {
+            anchor.x+=hit.box.left;
+            anchor.y+=hit.box.bottom;
+            break;
+        }
         UINT choice = TrackPopupMenu(menu,TPM_RIGHTBUTTON|TPM_RETURNCMD|TPM_NONOTIFY,
-                    panelPoint.x+pixels(126,panelScale),panelPoint.y+pixels(220,panelScale),
-                    0,panel,nullptr);
+                                     anchor.x,anchor.y,0,panel,nullptr);
         inMenu = false;
         DestroyMenu(menu);
         if (!choice) return false;

@@ -12,6 +12,7 @@
 #include <cmath>
 
 using namespace statbar;
+void renderTests();
 namespace {
 void sessionTransitions() {
     Visibility state;
@@ -152,6 +153,7 @@ int main() {
     temperatureTests();
     formatting();
     settings();
+    renderTests();
     layout();
     hardware();
     CoUninitialize();

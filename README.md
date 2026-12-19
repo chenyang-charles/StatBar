@@ -57,9 +57,12 @@ In **Settings → Temperature (°C)**, select **CPU**, **GPU** or both. Each opt
 </p>
 
 - **GPU** uses the [Windows graphics driver reading](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata). StatBar prefers a discrete GPU when available. On multi-GPU PCs the busiest engine can be on a different adapter.
-- **CPU** needs a running sensor app. StatBar first checks [Core Temp](https://www.alcpu.com/CoreTemp/) for the hottest core. It can also read CPU Package or a supported CPU die sensor from [HWiNFO](https://www.hwinfo.com/) with **Shared Memory Support** enabled. [HWiNFO's free 64-bit edition](https://www.hwinfo.com/licenses/) turns sharing off after 12 hours. StatBar does not install or start either app.
+- **CPU zone** works without extra software if the firmware exposes a [Windows thermal zone](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/acpi-defined-devices) with an explicit CPU name. This is a regional temperature. StatBar labels it **CPU zone** and ignores generic zones such as `TZ00`, which can report a fixed value.
+- **CPU core or package** readings take precedence when available. StatBar reads the hottest core from [Core Temp](https://www.alcpu.com/CoreTemp/) or a package or die sensor from [HWiNFO](https://www.hwinfo.com/) with **Shared Memory Support** enabled. [HWiNFO's free 64-bit edition](https://www.hwinfo.com/licenses/) turns sharing off after 12 hours. StatBar does not install or start either app.
 
 Both options default to off. Selecting one also shows the matching pie. Hiding the pie turns off its temperature. A dash means the sensor has no usable reading. StatBar checks enabled sensors at the normal refresh interval and stops checking them when paused. External sensor apps control their own sampling.
+
+On a PC without a CPU-labelled zone or a running sensor app, the CPU temperature stays blank (—). For example, on [13th Gen Intel Core processors](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=83), direct access to the on-chip sensors via processor registers requires [kernel mode](https://learn.microsoft.com/en-us/cpp/intrinsics/readmsr?view=msvc-170). StatBar runs in user mode. It checks for missing sensor apps every 30 seconds while CPU temperature is on. Toggle the option off and on to check immediately.
 
 ## Make it yours
 
@@ -75,6 +78,8 @@ StatBar shrinks to avoid new buttons and waits for a larger gap to settle before
 ## What runs in the background?
 
 StatBar is a native C++17 application using Win32 and GDI+. It reads system counters locally, keeps at most 60 samples in RAM and draws charts only while the overview is open. There is no account, telemetry or background service.
+
+The transparent taskbar strip reuses unchanged columns during regular updates. GPU sampling skips sorting when Windows returns counters in order. After 16 consecutive small snapshots, StatBar releases excess buffer space left over from peak GPU activity.
 
 By default a full-screen game, browser or video on the primary display hides the bar and stops sampling. A maximized window with the taskbar still visible keeps the readings live. Full coverage, a hidden taskbar while docked, a locked or disconnected session, sleep and display-off also pause collection.
 

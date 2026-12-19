@@ -65,9 +65,12 @@
 </p>
 
 - **GPU** 直接读取 [Windows 显卡驱动提供的温度](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_adapter_perfdata)，优先选择支持温度的独立显卡。多显卡电脑上，最忙的 GPU 引擎可能在另一张卡上。
-- **CPU** 需要运行传感器软件。StatBar 优先显示 [Core Temp](https://www.alcpu.com/CoreTemp/) 中最热核心的温度。也可以在 [HWiNFO](https://www.hwinfo.com/) 中开启 **Shared Memory Support**，读取 CPU 封装或芯片温度。[HWiNFO 64 位免费版](https://www.hwinfo.com/licenses/) 运行 12 小时后需重新开启共享。StatBar 不会安装或启动这些软件。
+- **CPU 热区** 无需额外软件。如果固件向 [Windows 热区接口](https://learn.microsoft.com/zh-cn/windows-hardware/drivers/bringup/acpi-defined-devices)提供了明确标为 CPU 的热区，StatBar 会在详情中标注「CPU 热区」。这是区域温度，可能与核心或封装温度不同。`TZ00` 等通用热区可能返回固定值，StatBar 会忽略它们。
+- **CPU 核心或封装温度** 可用时优先显示。StatBar 支持读取 [Core Temp](https://www.alcpu.com/CoreTemp/) 中最热核心的温度，也可以在 [HWiNFO](https://www.hwinfo.com/) 中开启 **Shared Memory Support**，读取 CPU 封装或芯片温度。[HWiNFO 64 位免费版](https://www.hwinfo.com/licenses/) 运行 12 小时后需重新开启共享。StatBar 不会安装或启动这些软件。
 
 两个选项默认关闭。开启温度会同时显示对应的扇形，关闭扇形也会关闭对应温度。没有可用读数时显示「—」。StatBar 按原刷新间隔读取已启用的传感器，暂停时停止读取。外部传感器软件按自己的设置运行。
+
+如果系统没有明确标为 CPU 的热区，也没有传感器软件提供读数，CPU 温度会显示「—」。以[第 13 代 Intel 酷睿处理器](https://cdrdv2-public.intel.com/743844/743844-015.pdf#page=83)为例，直接通过寄存器读取芯片传感器需要[内核权限](https://learn.microsoft.com/zh-cn/cpp/intrinsics/readmsr?view=msvc-170)。StatBar 在用户模式下运行。开启 CPU 温度后，如果没有检测到外部温度源，程序每 30 秒检查一次。重新开关该选项可立即检查。
 
 ## 布局与资源
 
@@ -76,6 +79,8 @@ StatBar 在任务栏空白区域上方绘制透明窗口。打开开始菜单时
 任务栏新增按钮时，状态栏会及时缩小。空位变大时，等布局稳定后再展开。资源管理器短暂不可用时，最多保留原位置 900 毫秒。左侧没有合适空位时会尝试右侧，两侧都无法停靠时会回到右下角悬浮。
 
 默认每 2 秒刷新。关闭某个指标会停止对应采样。常驻条只在显示值或布局变化时重绘，趋势图只在打开详情时绘制。采样线程使用较低优先级，绘图缓存随窗口释放。监控历史仅存在内存中。
+
+透明任务栏常规刷新时会复用未变化的栏目。GPU 计数器已有序时跳过排序。连续 16 次采样所需空间不足缓冲区一半时，程序会释放高峰期多分配的空间。
 
 ### 自动暂停
 
